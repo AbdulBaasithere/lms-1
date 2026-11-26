@@ -1,0 +1,137 @@
+/* ---------- Captain LMS Variation 3 Design Tokens (Obsidian Dark-First + Clean Light Mode, #dd3333 Crimson Accent) ---------- */
+:root {
+  --ink: #111115;
+  --ink-soft: #5a5a66;
+  --paper: #f6f6f8;
+  --surface: #ffffff;
+  --surface-sunken: #ececf0;
+  --border: #dfdfe6;
+  --accent: #dd3333;
+  --accent-hover: #be2222;
+  --accent-text: #b91c1c;
+  --accent-soft: #fdecec;
+  --blue: var(--accent);
+  --blue-soft: var(--accent-soft);
+  --brass: #d97706;
+  --brass-strong: #9a4a06;
+  --brass-soft: #fef3e2;
+  --teal: #15803d;
+  --teal-soft: #e2f4e8;
+  --danger: #991b1b;
+  --danger-soft: #fbe4e6;
+  --rail: #0c0c0e;
+  --rail-active: #dd3333;
+  --rail-ink: #b8bcc8;
+  --shadow: 0 1px 2px rgba(12, 12, 14, 0.05), 0 12px 32px -14px rgba(12, 12, 14, 0.14);
+  --ambient-glow:
+    radial-gradient(circle at 10% 10%, rgba(221, 51, 51, 0.06) 0%, transparent 42%),
+    radial-gradient(circle at 90% 90%, rgba(217, 119, 6, 0.04) 0%, transparent 42%);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --ink: #edeff3;
+    --ink-soft: #969aa6;
+    --paper: #0c0c0e;
+    --surface: #16161a;
+    --surface-sunken: #1e1e24;
+    --border: #2a2a30;
+    --accent: #dd3333;
+    --accent-hover: #e44646;
+    --accent-text: #f87171;
+    --accent-soft: rgba(221, 51, 51, 0.14);
+    --blue: var(--accent);
+    --blue-soft: var(--accent-soft);
+    --brass: #f59e0b;
+    --brass-strong: #fbbf24;
+    --brass-soft: rgba(217, 119, 6, 0.14);
+    --teal: #4ade80;
+    --teal-soft: rgba(22, 163, 74, 0.16);
+    --danger: #fca5a5;
+    --danger-soft: rgba(221, 51, 51, 0.14);
+    --rail: #09090b;
+    --rail-active: #dd3333;
+    --rail-ink: #9fa3b0;
+    --shadow: 0 24px 48px -16px rgba(0, 0, 0, 0.55);
+    --ambient-glow:
+      radial-gradient(circle at 10% 10%, rgba(221, 51, 51, 0.15) 0%, transparent 40%),
+      radial-gradient(circle at 90% 90%, rgba(217, 119, 6, 0.1) 0%, transparent 40%);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme='dark'] {
+  --ink: #edeff3;
+  --ink-soft: #969aa6;
+  --paper: #0c0c0e;
+  --surface: #16161a;
+  --surface-sunken: #1e1e24;
+  --border: #2a2a30;
+  --accent: #dd3333;
+  --accent-hover: #e44646;
+  --accent-text: #f87171;
+  --accent-soft: rgba(221, 51, 51, 0.14);
+  --blue: var(--accent);
+  --blue-soft: var(--accent-soft);
+  --brass: #f59e0b;
+  --brass-strong: #fbbf24;
+  --brass-soft: rgba(217, 119, 6, 0.14);
+  --teal: #4ade80;
+  --teal-soft: rgba(22, 163, 74, 0.16);
+  --danger: #fca5a5;
+  --danger-soft: rgba(221, 51, 51, 0.14);
+  --rail: #09090b;
+  --rail-active: #dd3333;
+  --rail-ink: #9fa3b0;
+  --shadow: 0 24px 48px -16px rgba(0, 0, 0, 0.55);
+  --ambient-glow:
+    radial-gradient(circle at 10% 10%, rgba(221, 51, 51, 0.15) 0%, transparent 40%),
+    radial-gradient(circle at 90% 90%, rgba(217, 119, 6, 0.1) 0%, transparent 40%);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background-color: var(--paper);
+  background-image: var(--ambient-glow);
+  background-attachment: fixed;
+  color: var(--ink);
+  font-family:
+    'Plus Jakarta Sans',
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+}
+
+h1,
+h2,
+h3 {
+  font-family:
+    'Syne',
+    'Plus Jakarta Sans',
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
+  font-weight: 800;
+  text-wrap: balance;
+  letter-spacing: -0.03em;
+}
+
+a {
+  color: inherit;
+}
+
+::selection {
+  background: var(--accent);
+  color: #ffffff;
+}
