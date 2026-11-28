@@ -3,27 +3,8 @@
 // and returns a JSON report. Pass ?verify=true to perform a live @google/genai check.
 
 import { GoogleGenAI } from '@google/genai'
-
-const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen'
-const DEPRECATED_MODELS = new Set([
-  'gemini-1.5-flash',
-  'gemini-1.5-pro',
-  'gemini-pro',
-  'gemini-2.0-flash',
-  'gemini-2.0-pro',
-  'gemini-2.0-flash-thinking',
-])
-
-function resolveGeminiModel(raw: string | undefined): string {
-  const candidate = (raw ?? '').trim().replace(/^models\//i, '')
-  if (!candidate || /\s/.test(candidate) || !/^gemini-[a-z0-9][a-z0-9._-]*$/i.test(candidate)) {
-    return DEFAULT_GEMINI_MODEL
-  }
-  if (DEPRECATED_MODELS.has(candidate.toLowerCase())) {
-    return DEFAULT_GEMINI_MODEL
-  }
-  return candidate
-}
+import { isPlaceholderGeminiKey, resolveGeminiModel } from '../../src/lib/quizGenHelpers'
+import { extractEmailDomain, isPlaceholderSenderDomain } from '../../src/lib/resendBatch'
 
 function sanitizeModelForLog(raw: string | undefined): string | null {
   const trimmed = (raw ?? '').trim()
@@ -42,7 +23,7 @@ function summarizeKey(source: string, rawVal?: string) {
     source,
     present,
     length: trimmed.length,
-    looksLikePlaceholder: present && /placeholder|your[_-]?api[_-]?key|changeme|example/i.test(trimmed),
+    looksLikePlaceholder: present && isPlaceholderGeminiKey(trimmed),
     hasWhitespace: raw !== trimmed || /\s/.test(trimmed),
     looksLikeGoogleApiKey: /^AIza[0-9A-Za-z_-]{20,}$/.test(trimmed),
   }
@@ -62,8 +43,10 @@ export default async (req: Request) => {
     url.searchParams.get('verify') === '1' ||
     url.searchParams.get('probe') === 'gemini'
 
-  const geminiKey = (process.env.GEMINI_API_KEY || '').trim()
-  const fallbackApiKey = (process.env.API_KEY || '').trim()
+  const rawGeminiKey = (process.env.GEMINI_API_KEY || '').trim()
+  const rawFallbackApiKey = (process.env.API_KEY || '').trim()
+  const geminiKey = rawGeminiKey && !isPlaceholderGeminiKey(rawGeminiKey) ? rawGeminiKey : ''
+  const fallbackApiKey = rawFallbackApiKey && !isPlaceholderGeminiKey(rawFallbackApiKey) ? rawFallbackApiKey : ''
   const activeKey = geminiKey || fallbackApiKey
   const activeSource = geminiKey ? 'process.env.GEMINI_API_KEY' : fallbackApiKey ? 'process.env.API_KEY' : null
 
@@ -73,6 +56,9 @@ export default async (req: Request) => {
   const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
   const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
   const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim()
+
+  const configuredFrom = (process.env.LMS_FROM_EMAIL || process.env.DIGEST_FROM || '').trim()
+  const fromDomain = configuredFrom ? extractEmailDomain(configuredFrom) : null
 
   let liveVerify:
     | {
@@ -93,7 +79,7 @@ export default async (req: Request) => {
         activeSource: null,
         model: resolvedModel,
         errorCode: 'not_configured',
-        message: 'Neither GEMINI_API_KEY nor API_KEY is configured in Netlify environment variables.',
+        message: 'Neither GEMINI_API_KEY nor API_KEY is configured with a valid key in environment variables.',
       }
     } else {
       try {
@@ -139,10 +125,10 @@ export default async (req: Request) => {
     status: activeKey && supabaseUrl && (serviceRoleKey || anonKey) ? 'ok' : 'misconfigured',
     timestamp: new Date().toISOString(),
     runtime: {
-      backend: 'netlify-functions',
+      backend: process.env.VERCEL ? 'vercel-functions' : 'netlify-functions',
       nodeVersion: process.version,
       nodeEnv: process.env.NODE_ENV ?? null,
-      context: process.env.CONTEXT ?? null,
+      context: process.env.CONTEXT ?? process.env.VERCEL_ENV ?? null,
     },
     gemini: {
       configured: Boolean(activeKey),
@@ -172,8 +158,12 @@ export default async (req: Request) => {
           : null,
     },
     monitoringAndEmail: {
-      emailProvider: (process.env.EMAIL_PROVIDER || '').trim() || null,
+      inviteProvider: 'resend',
+      emailProvider: (process.env.EMAIL_PROVIDER || '').trim() || 'resend',
       resendApiKeyPresent: Boolean((process.env.RESEND_API_KEY || '').trim()),
+      inviteFromPresent: Boolean(configuredFrom),
+      fromDomain,
+      fromDomainIsPlaceholder: configuredFrom ? isPlaceholderSenderDomain(configuredFrom) : false,
       digestFromPresent: Boolean((process.env.DIGEST_FROM || '').trim()),
       lmsFromEmailPresent: Boolean((process.env.LMS_FROM_EMAIL || '').trim()),
       lmsPublicUrl: (process.env.LMS_PUBLIC_URL || '').trim() || null,

@@ -119,10 +119,21 @@ async function previewDigest() {
   const { data: sessionData } = await supabase.auth.getSession()
   const token = sessionData.session?.access_token
   try {
-    const res = await fetch('/.netlify/functions/weekly-digest-preview', { headers: { authorization: `Bearer ${token}` } })
-    const body = await res.json()
-    if (!res.ok) digestError.value = body.error ?? 'Could not load preview'
-    else digestSummaries.value = body.summaries
+    let loaded = false
+    let lastError = 'Could not load preview'
+    for (const endpoint of ['/api/weekly-digest-preview', '/.netlify/functions/weekly-digest-preview']) {
+      const res = await fetch(endpoint, { headers: { authorization: `Bearer ${token}` } })
+      const ct = res.headers.get('content-type') || ''
+      if (!ct.includes('application/json')) continue
+      const body = await res.json()
+      if (!res.ok) lastError = body.error ?? 'Could not load preview'
+      else {
+        digestSummaries.value = body.summaries
+        loaded = true
+      }
+      break
+    }
+    if (!loaded) digestError.value = lastError
   } catch {
     digestError.value = 'Could not reach the preview service.'
   }

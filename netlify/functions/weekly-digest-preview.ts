@@ -7,10 +7,13 @@ import { createClient } from '@supabase/supabase-js'
 import { computeDeptSummaries } from './_shared/digest'
 
 export default async (req: Request) => {
-  const supabaseUrl = process.env.SUPABASE_URL
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
+  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
   if (!supabaseUrl || !serviceRoleKey) {
-    return new Response(JSON.stringify({ error: 'Server is not configured yet.' }), { status: 500 })
+    return new Response(JSON.stringify({ error: 'Server is not configured yet.' }), {
+      status: 500,
+      headers: { 'content-type': 'application/json' },
+    })
   }
 
   const authHeader = req.headers.get('authorization') ?? ''

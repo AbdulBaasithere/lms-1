@@ -5,7 +5,17 @@ import dotenv from 'dotenv'
 import express, { type Request, type Response, type NextFunction } from 'express'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import JSZip from 'jszip'
-import { GoogleGenAI, Type, type Part } from '@google/genai'
+import { GoogleGenAI, ThinkingLevel, Type, type Part } from '@google/genai'
+import {
+  balanceGeneratedAnswers,
+  buildGeminiModelList,
+  isPlaceholderGeminiKey,
+  isSafePublicDocumentUrl,
+  parseQuizJson,
+  resolveGeminiModel,
+  supportsThinkingLevel,
+  validateGeneratedQuestions,
+} from './src/lib/quizGenHelpers.ts'
 import {
   buildInviteEmailPayload,
   extractEmailDomain,
@@ -51,7 +61,7 @@ function summarizeKey(source: string, rawVal?: string): KeySourceStatus {
   const raw = rawVal ?? ''
   const trimmed = raw.trim()
   const present = trimmed.length > 0
-  const looksLikePlaceholder = present && /placeholder|your[_-]?api[_-]?key|changeme|example/i.test(trimmed)
+  const looksLikePlaceholder = present && isPlaceholderGeminiKey(trimmed)
   return {
     source,
     present,
@@ -90,7 +100,7 @@ function collectGeminiKeyCandidates(): GeminiKeyCandidate[] {
   const seen = new Set<string>()
   const push = (source: string, val?: string) => {
     const trimmed = (val ?? '').trim()
-    if (!trimmed || /placeholder|your[_-]?api[_-]?key|changeme|example/i.test(trimmed) || seen.has(trimmed)) {
+    if (!trimmed || isPlaceholderGeminiKey(trimmed) || seen.has(trimmed)) {
       return
     }
     seen.add(trimmed)
@@ -153,35 +163,25 @@ function buildUserPrompt(opts?: QuizGenOptions): { count: number; prompt: string
 
 const MAX_INLINE_BYTES = 18 * 1024 * 1024
 const MAX_TEXT_CHARS = 120_000
-const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen'
-const FALLBACK_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro']
-const DEPRECATED_MODELS = new Set([
-  'gemini-1.5-flash',
-  'gemini-1.5-pro',
-  'gemini-pro',
-  'gemini-2.0-flash',
-  'gemini-2.0-pro',
-  'gemini-2.0-flash-thinking',
-])
-
-function resolveGeminiModel(raw: string | undefined): string {
-  const candidate = (raw ?? '').trim().replace(/^models\//i, '')
-  if (!candidate || /\s/.test(candidate) || !/^gemini-[a-z0-9][a-z0-9._-]*$/i.test(candidate)) {
-    return DEFAULT_GEMINI_MODEL
-  }
-  if (DEPRECATED_MODELS.has(candidate.toLowerCase())) {
-    return DEFAULT_GEMINI_MODEL
-  }
-  return candidate
-}
-
-function buildGeminiModelList(raw: string | undefined): string[] {
-  const primary = resolveGeminiModel(raw)
-  return Array.from(new Set([primary, ...FALLBACK_GEMINI_MODELS]))
-}
+const GEMINI_ATTEMPT_TIMEOUT_MS = 22_000
+const QUIZ_GEN_OVERALL_BUDGET_MS = 45_000
 
 function isTransientModelError(msg: string): boolean {
-  return /503|UNAVAILABLE|high demand|overloaded|404|NOT_FOUND|500|INTERNAL|ECONNRESET|ETIMEDOUT|fetch failed/i.test(msg)
+  return /503|UNAVAILABLE|high demand|overloaded|404|NOT_FOUND|500|INTERNAL|ECONNRESET|ETIMEDOUT|fetch failed|timed out/i.test(msg)
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`)), ms)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 function sanitizeModelForLog(raw: string | undefined): string | null {
@@ -191,13 +191,6 @@ function sanitizeModelForLog(raw: string | undefined): string | null {
     return trimmed
   }
   return `[redacted-invalid-model length=${trimmed.length}]`
-}
-
-interface GeneratedQuestion {
-  question: string
-  options: string[]
-  correct_index: number
-  difficulty: 'easy' | 'medium' | 'hard'
 }
 
 class UserFacingError extends Error {
@@ -289,7 +282,15 @@ async function buildMaterialParts(
   }
 
   if (mod.document_url && mod.document_type) {
-    const res = await fetch(mod.document_url)
+    if (!isSafePublicDocumentUrl(mod.document_url)) {
+      throw new UserFacingError('Document URL is invalid or points to a restricted network host.', 'invalid_document_url', 400)
+    }
+    let res: globalThis.Response
+    try {
+      res = await fetch(mod.document_url, { signal: AbortSignal.timeout(15_000) })
+    } catch {
+      throw new UserFacingError('Timed out or failed while downloading the uploaded document.', 'fetch_failed', 502)
+    }
     if (!res.ok) throw new UserFacingError('Could not download the uploaded document.', 'fetch_failed', 502)
     const bytes = await res.arrayBuffer()
     const type = mod.document_type
@@ -330,145 +331,102 @@ async function buildMaterialParts(
   return parts
 }
 
-function parseJson(text: string): unknown {
-  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, '').trim()
-  return JSON.parse(cleaned)
-}
-
-function validateQuestions(raw: unknown, expectedCount = 15): GeneratedQuestion[] {
-  if (!Array.isArray(raw)) throw new Error('Reply was not a list')
-  const out: GeneratedQuestion[] = []
-  for (const item of raw) {
-    const q = item as Partial<GeneratedQuestion>
-    if (typeof q.question !== 'string' || !q.question.trim()) throw new Error('A question was empty')
-    if (!Array.isArray(q.options) || q.options.length !== 4 || q.options.some((o) => typeof o !== 'string' || !o.trim())) {
-      throw new Error('A question did not have exactly 4 options')
-    }
-    if (!Number.isInteger(q.correct_index) || q.correct_index! < 0 || q.correct_index! > 3) {
-      throw new Error('A question had no valid correct answer')
-    }
-    const lowered = q.options.map((o) => o.trim().toLowerCase())
-    if (lowered.some((o) => o.startsWith('all of the above') || o.startsWith('none of the above'))) {
-      throw new Error('Used an "all/none of the above" option')
-    }
-    out.push({
-      question: q.question.trim(),
-      options: q.options.map((o) => o.trim()),
-      correct_index: q.correct_index!,
-      difficulty: q.difficulty === 'easy' || q.difficulty === 'hard' ? q.difficulty : 'medium',
-    })
-  }
-  const minRequired = Math.max(1, Math.min(expectedCount, Math.floor(expectedCount * 0.6)))
-  if (out.length < minRequired) throw new Error(`Only ${out.length} questions came back`)
-  return out
-}
-
-function balanceAnswers(questions: GeneratedQuestion[]): GeneratedQuestion[] {
-  const slots = questions.map((_, i) => i % 4)
-  for (let i = slots.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[slots[i], slots[j]] = [slots[j]!, slots[i]!]
-  }
-  return questions.map((q, i) => {
-    const target = slots[i]!
-    const options = [...q.options]
-    ;[options[q.correct_index], options[target]] = [options[target]!, options[q.correct_index]!]
-    return { ...q, options, correct_index: target }
-  })
-}
-
 async function handleGenerateQuestions(req: Request, res: Response) {
-  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
-  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
-  const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim()
-  const geminiCandidates = collectGeminiKeyCandidates()
-
-  if (!supabaseUrl || (!serviceRoleKey && !anonKey)) {
-    res.status(500).json({ error: 'Supabase configuration is missing on the server.', code: 'not_configured' })
-    return
-  }
-
-  if (!geminiCandidates.length) {
-    res.status(500).json({
-      error: 'Gemini API key is not configured. Please add or select a valid API key in Settings > Secrets.',
-      code: 'not_configured',
-    })
-    return
-  }
-
-  const token = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim()
-  if (!token) {
-    res.status(401).json({ error: 'Missing auth token' })
-    return
-  }
-
-  const supabaseClient = serviceRoleKey
-    ? createClient(supabaseUrl, serviceRoleKey)
-    : createClient(supabaseUrl, anonKey, {
-        global: { headers: { Authorization: `Bearer ${token}` } },
-      })
-
-  const { data: userData, error: userError } = await supabaseClient.auth.getUser(token)
-  if (userError || !userData.user) {
-    res.status(401).json({ error: 'Invalid session' })
-    return
-  }
-
-  const { data: caller } = await supabaseClient
-    .from('profiles')
-    .select('role')
-    .eq('id', userData.user.id)
-    .maybeSingle()
-
-  if (caller?.role !== 'admin') {
-    res.status(403).json({ error: 'Admins only' })
-    return
-  }
-
-  const body = (req.body ?? {}) as { moduleId?: number; transcript?: string; options?: QuizGenOptions }
-  const moduleId = Number(body.moduleId)
-  const transcript = typeof body.transcript === 'string' ? body.transcript : ''
-  const { count: expectedCount, prompt: userPrompt } = buildUserPrompt(body.options)
-
-  if (!Number.isFinite(moduleId) || moduleId <= 0) {
-    res.status(400).json({ error: 'moduleId is required' })
-    return
-  }
-
-  // Select core columns first so environments without video_url/video_type columns still succeed
-  const { data: mod, error: modErr } = await supabaseClient
-    .from('modules')
-    .select('youtube_id, document_url, document_type')
-    .eq('id', moduleId)
-    .maybeSingle()
-
-  if (modErr) {
-    res.status(500).json({ error: modErr.message, code: 'db_error' })
-    return
-  }
-  if (!mod) {
-    res.status(404).json({ error: 'Module not found' })
-    return
-  }
-
-  // Check if an uploaded video exists in storage for this module when no YouTube/document/transcript is present
-  let uploadedVideoUrl: string | null = null
-  if (!mod.youtube_id && !mod.document_url && !transcript.trim()) {
-    try {
-      const { data: videoFiles } = await supabaseClient.storage
-        .from('module-materials')
-        .list(`${moduleId}/videos`, { limit: 5 })
-      if (videoFiles?.length) {
-        uploadedVideoUrl = `${moduleId}/videos/${videoFiles[0]!.name}`
-      }
-    } catch {
-      // Non-fatal
-    }
-  }
-
-  const modelList = buildGeminiModelList(process.env.GEMINI_MODEL)
+  let youtubeId: string | null = null
+  let hasTranscript = false
 
   try {
+    const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
+    const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+    const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim()
+    const geminiCandidates = collectGeminiKeyCandidates()
+
+    if (!supabaseUrl || (!serviceRoleKey && !anonKey)) {
+      res.status(500).json({ error: 'Supabase configuration is missing on the server.', code: 'not_configured' })
+      return
+    }
+
+    if (!geminiCandidates.length) {
+      res.status(500).json({
+        error: 'Gemini API key is not configured. Please add or select a valid API key in Settings > Secrets.',
+        code: 'not_configured',
+      })
+      return
+    }
+
+    const token = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim()
+    if (!token) {
+      res.status(401).json({ error: 'Missing auth token' })
+      return
+    }
+
+    const supabaseClient = serviceRoleKey
+      ? createClient(supabaseUrl, serviceRoleKey)
+      : createClient(supabaseUrl, anonKey, {
+          global: { headers: { Authorization: `Bearer ${token}` } },
+        })
+
+    const { data: userData, error: userError } = await supabaseClient.auth.getUser(token)
+    if (userError || !userData.user) {
+      res.status(401).json({ error: 'Invalid session' })
+      return
+    }
+
+    const { data: caller } = await supabaseClient
+      .from('profiles')
+      .select('role')
+      .eq('id', userData.user.id)
+      .maybeSingle()
+
+    if (caller?.role !== 'admin') {
+      res.status(403).json({ error: 'Admins only' })
+      return
+    }
+
+    const body = (req.body ?? {}) as { moduleId?: number; transcript?: string; options?: QuizGenOptions }
+    const moduleId = Number(body.moduleId)
+    const transcript = typeof body.transcript === 'string' ? body.transcript : ''
+    hasTranscript = Boolean(transcript.trim())
+    const { count: expectedCount, prompt: userPrompt } = buildUserPrompt(body.options)
+
+    if (!Number.isFinite(moduleId) || moduleId <= 0) {
+      res.status(400).json({ error: 'moduleId is required' })
+      return
+    }
+
+    // Select core columns first so environments without video_url/video_type columns still succeed
+    const { data: mod, error: modErr } = await supabaseClient
+      .from('modules')
+      .select('youtube_id, document_url, document_type')
+      .eq('id', moduleId)
+      .maybeSingle()
+
+    if (modErr) {
+      res.status(500).json({ error: modErr.message, code: 'db_error' })
+      return
+    }
+    if (!mod) {
+      res.status(404).json({ error: 'Module not found' })
+      return
+    }
+    youtubeId = mod.youtube_id ?? null
+
+    // Check if an uploaded video exists in storage for this module when no YouTube/document/transcript is present
+    let uploadedVideoUrl: string | null = null
+    if (!mod.youtube_id && !mod.document_url && !transcript.trim()) {
+      try {
+        const { data: videoFiles } = await supabaseClient.storage
+          .from('module-materials')
+          .list(`${moduleId}/videos`, { limit: 5 })
+        if (videoFiles?.length) {
+          uploadedVideoUrl = `${moduleId}/videos/${videoFiles[0]!.name}`
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const modelList = buildGeminiModelList(process.env.GEMINI_MODEL)
     const parts = await buildMaterialParts(
       {
         youtube_id: mod.youtube_id,
@@ -479,7 +437,9 @@ async function handleGenerateQuestions(req: Request, res: Response) {
       transcript,
     )
 
+    const startedAt = Date.now()
     let lastErr: unknown = null
+
     for (const candidate of geminiCandidates) {
       const ai = new GoogleGenAI({
         apiKey: candidate.key,
@@ -493,51 +453,71 @@ async function handleGenerateQuestions(req: Request, res: Response) {
       let keyRejected = false
       for (const activeModel of modelList) {
         for (let attempt = 0; attempt < 2; attempt++) {
+          const remainingBudgetMs = QUIZ_GEN_OVERALL_BUDGET_MS - (Date.now() - startedAt)
+          if (remainingBudgetMs <= 1500) {
+            throw new UserFacingError(
+              'Question generation took too long while waiting on AI models. Try fewer questions or paste a shorter transcript.',
+              'service_unavailable',
+              503,
+            )
+          }
+          const callTimeoutMs = Math.min(GEMINI_ATTEMPT_TIMEOUT_MS, remainingBudgetMs)
+
           try {
-            const response = await ai.models.generateContent({
-              model: activeModel,
-              contents: { parts: [...parts, { text: userPrompt }] },
-              config: {
-                systemInstruction: SYSTEM_PROMPT,
-                responseMimeType: 'application/json',
-                responseSchema: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      question: { type: Type.STRING },
-                      options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                      correct_index: { type: Type.INTEGER },
-                      difficulty: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+            const response = await withTimeout(
+              ai.models.generateContent({
+                model: activeModel,
+                contents: { parts: [...parts, { text: userPrompt }] },
+                config: {
+                  systemInstruction: SYSTEM_PROMPT,
+                  responseMimeType: 'application/json',
+                  ...(supportsThinkingLevel(activeModel)
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                    : {}),
+                  responseSchema: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        question: { type: Type.STRING },
+                        options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                        correct_index: { type: Type.INTEGER },
+                        difficulty: { type: Type.STRING, enum: ['easy', 'medium', 'hard'] },
+                      },
+                      required: ['question', 'options', 'correct_index', 'difficulty'],
                     },
-                    required: ['question', 'options', 'correct_index', 'difficulty'],
                   },
                 },
-              },
-            })
+              }),
+              callTimeoutMs,
+              `Gemini (${activeModel})`,
+            )
 
             const rawText = (response.text ?? '').trim()
             if (!rawText) {
               throw new UserFacingError('Gemini returned nothing for this material.', 'empty', 422)
             }
 
-            const questions = balanceAnswers(validateQuestions(parseJson(rawText), expectedCount))
+            const questions = balanceGeneratedAnswers(validateGeneratedQuestions(parseQuizJson(rawText), expectedCount))
             console.info(`[generate-questions] succeeded using source=${candidate.source} model=${activeModel}`)
             res.json({ questions, model: activeModel })
             return
           } catch (innerErr) {
             lastErr = innerErr
             const innerMsg = innerErr instanceof Error ? innerErr.message : String(innerErr)
-            console.warn(
-              `[generate-questions] source=${candidate.source} model=${activeModel} attempt=${attempt + 1} failed: ${innerMsg.slice(0, 180)}`,
-            )
             if (/403|PERMISSION_DENIED|API_KEY_INVALID|api key/i.test(innerMsg)) {
+              console.info(
+                `[generate-questions] candidate rejected by upstream source=${candidate.source} model=${activeModel}`,
+              )
               keyRejected = true
               break
             }
+            console.warn(
+              `[generate-questions] source=${candidate.source} model=${activeModel} attempt=${attempt + 1} failed: ${innerMsg.slice(0, 180)}`,
+            )
             if (isTransientModelError(innerMsg)) {
-              if (attempt === 0 && !/404|NOT_FOUND/i.test(innerMsg)) {
-                await new Promise((r) => setTimeout(r, 1200))
+              if (attempt === 0 && !/404|NOT_FOUND|timed out/i.test(innerMsg)) {
+                await new Promise((r) => setTimeout(r, 900))
                 continue
               }
               break // try next fallback model
@@ -551,15 +531,16 @@ async function handleGenerateQuestions(req: Request, res: Response) {
 
     throw lastErr ?? new Error('No working Gemini API key available')
   } catch (err) {
+    if (res.headersSent) return
     if (err instanceof UserFacingError) {
       res.status(err.status).json({ error: err.message, code: err.code })
       return
     }
     const msg = err instanceof Error ? err.message : String(err)
 
-    if (/503|UNAVAILABLE|high demand|overloaded/i.test(msg)) {
+    if (/503|UNAVAILABLE|high demand|overloaded|timed out/i.test(msg)) {
       res.status(503).json({
-        error: 'All AI models are temporarily busy due to high demand. Please wait a few seconds and try again.',
+        error: 'All AI models are temporarily busy or slow to respond. Please wait a few seconds and try again.',
         code: 'service_unavailable',
       })
       return
@@ -579,7 +560,7 @@ async function handleGenerateQuestions(req: Request, res: Response) {
       })
       return
     }
-    if (mod.youtube_id && !transcript.trim() && /400|403|404|transcript|caption|unavailable|video/i.test(msg)) {
+    if (youtubeId && !hasTranscript && /400|403|404|transcript|caption|unavailable|video/i.test(msg)) {
       res.status(422).json({
         error:
           "Couldn't read this YouTube video automatically (it may be private or have no captions). Paste its transcript below and try again.",
@@ -2258,6 +2239,18 @@ async function startServer() {
     void handleOrganizationLeaderboard(req, res)
   })
 
+  const sendGeneratorHealth = (_req: Request, res: Response) => {
+    const diag = buildEnvDiagnostics(isProd, port)
+    res.status(diag.gemini.configured && diag.supabase.configured ? 200 : 503).json({
+      ok: diag.gemini.configured && diag.supabase.configured,
+      geminiConfigured: diag.gemini.configured,
+      supabaseConfigured: diag.supabase.configured,
+      model: diag.gemini.resolvedModel,
+    })
+  }
+  app.get('/api/generate-questions', sendGeneratorHealth)
+  app.get('/.netlify/functions/generate-questions', sendGeneratorHealth)
+
   app.post('/api/generate-questions', (req: Request, res: Response) => {
     void handleGenerateQuestions(req, res)
   })
@@ -2277,6 +2270,25 @@ async function startServer() {
   })
   app.post('/.netlify/functions/admin-manage-employee', (req: Request, res: Response) => {
     void handleAdminManageEmployee(req, res)
+  })
+
+  // Ensure unknown /api/* and /.netlify/functions/* routes always return JSON instead of SPA HTML
+  app.use(['/api', '/.netlify/functions'], (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.', code: 'not_found' })
+  })
+
+  // Ensure body-parser or unexpected API errors always return JSON rather than Express HTML error pages
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/.netlify/functions/')) {
+      const status =
+        typeof (err as { status?: unknown })?.status === 'number'
+          ? (err as { status: number }).status
+          : 500
+      const message = err instanceof Error ? err.message : 'Unexpected server error.'
+      res.status(status).json({ error: message, code: status === 400 ? 'bad_request' : 'server_error' })
+      return
+    }
+    next(err)
   })
 
   if (isProd) {

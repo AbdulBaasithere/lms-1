@@ -10,7 +10,7 @@ import {
   rewriteSenderWithVerifiedDomain,
   sanitizeHttpUrl,
   type ResendEmailObject,
-} from '../../src/lib/resendBatch'
+} from '../../../src/lib/resendBatch'
 
 export const RESEND_INTER_SEND_DELAY_MS = 550
 

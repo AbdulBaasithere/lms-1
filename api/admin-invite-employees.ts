@@ -1,0 +1,7 @@
+import inviteEmployeesHandler from '../netlify/functions/admin-invite-employees'
+import { runWebHandlerOnNode, type NodeIncomingRequest } from './_nodeAdapter'
+import type { ServerResponse } from 'node:http'
+
+export default async function handler(req: NodeIncomingRequest, res: ServerResponse) {
+  await runWebHandlerOnNode(req, res, inviteEmployeesHandler)
+}

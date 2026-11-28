@@ -46,8 +46,8 @@ async function otherActiveAdmins(db: SupabaseClient, excludeId: string): Promise
 export default async (req: Request) => {
   if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
 
-  const supabaseUrl = process.env.SUPABASE_URL
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
+  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
   if (!supabaseUrl || !serviceRoleKey) return json({ error: 'Server is not configured yet.' }, 500)
 
   const token = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '')
