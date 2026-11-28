@@ -3,10 +3,23 @@ import { ref, computed, onMounted } from 'vue'
 import { supabase } from '@/lib/supabase'
 import { useAuthStore } from '@/stores/auth'
 import { logActivity } from '@/lib/activity'
-import { parseEmployeeCsv, type ParsedEmployeeRow } from '@/lib/csv'
+import {
+  downloadCsvFile,
+  parseEmployeeCsvDetailed,
+  SAMPLE_EMPLOYEE_CSV,
+  type CsvSkippedRow,
+  type ParsedEmployeeRow,
+} from '@/lib/csv'
 import { loadDepartments } from '@/lib/departments'
 import { useSort } from '@/composables/useSort'
-import { manageEmployee, bulkInviteEmployees, isActive, initialsOf } from '@/lib/employees'
+import {
+  manageEmployee,
+  bulkInviteEmployees,
+  fetchInviteServiceStatus,
+  isActive,
+  initialsOf,
+  type InviteServiceStatus,
+} from '@/lib/employees'
 import type { Profile, Department } from '@/lib/database.types'
 
 const auth = useAuthStore()
@@ -14,12 +27,15 @@ const employees = ref<Profile[]>([])
 const today = new Date().toISOString().slice(0, 10)
 
 const csvPreview = ref<ParsedEmployeeRow[]>([])
+const csvSkipped = ref<CsvSkippedRow[]>([])
 const csvError = ref('')
+const csvInputRef = ref<HTMLInputElement | null>(null)
 const importing = ref(false)
 const retryingFailed = ref(false)
 const importProgress = ref<{ done: number; total: number }>({ done: 0, total: 0 })
 const importResults = ref<{ email: string; success: boolean; provider?: string; error?: string }[]>([])
 const lastImportedRows = ref<ParsedEmployeeRow[]>([])
+const inviteStatus = ref<InviteServiceStatus | null>(null)
 
 const departments = ref<Department[]>([])
 const showInactive = ref(false)
@@ -39,8 +55,15 @@ async function loadEmployees() {
 }
 
 onMounted(async () => {
-  await loadEmployees()
-  departments.value = await loadDepartments()
+  await Promise.all([
+    loadEmployees(),
+    loadDepartments().then((depts) => {
+      departments.value = depts
+    }),
+    fetchInviteServiceStatus().then((status) => {
+      inviteStatus.value = status
+    }),
+  ])
 })
 
 const visibleEmployees = computed(() => employees.value.filter((e) => showInactive.value || isActive(e)))
@@ -120,17 +143,35 @@ function isOverdue(e: Profile) {
   return !!e.due_date && e.due_date < today
 }
 
+const missingInviteSecrets = computed(() => {
+  if (!inviteStatus.value || inviteStatus.value.configured) return []
+  const missing: string[] = []
+  if (!inviteStatus.value.resendApiKeyPresent) missing.push('RESEND_API_KEY')
+  if (!inviteStatus.value.inviteFromPresent) missing.push('LMS_FROM_EMAIL')
+  if (!inviteStatus.value.serviceRoleKeyPresent) missing.push('SUPABASE_SERVICE_ROLE_KEY')
+  if (!inviteStatus.value.supabaseUrlPresent) missing.push('SUPABASE_URL')
+  return missing
+})
+
+function downloadSampleCsv() {
+  downloadCsvFile(`${SAMPLE_EMPLOYEE_CSV}\n`, 'captain-lms-employees-sample.csv')
+}
+
 function onCsvSelected(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
   importResults.value = []
   lastImportedRows.value = []
+  csvSkipped.value = []
   csvError.value = ''
   file.text().then((text) => {
-    const parsed = parseEmployeeCsv(text)
-    csvPreview.value = parsed
-    if (!parsed.length) {
+    const parsed = parseEmployeeCsvDetailed(text)
+    csvPreview.value = parsed.rows
+    csvSkipped.value = parsed.skipped
+    if (parsed.headerError) {
+      csvError.value = parsed.headerError
+    } else if (!parsed.rows.length) {
       csvError.value = 'No valid employee rows found. Make sure the CSV has Name, Email, Department headers and at least one valid email row.'
     }
   })
@@ -167,6 +208,8 @@ async function runImport() {
   }
   if (results.length > 0) {
     csvPreview.value = []
+    csvSkipped.value = []
+    if (csvInputRef.value) csvInputRef.value.value = ''
   }
   importing.value = false
 }
@@ -241,24 +284,57 @@ async function retryFailedImport() {
       </p>
     </div>
 
-    <div class="card" style="padding: 18px; margin-bottom: 20px; max-width: 560px">
-      <div class="panel-title"><h3>Bulk import (CSV)</h3></div>
-      <p class="hint" style="margin-bottom: 8px">
+    <div class="card" style="padding: 18px; margin-bottom: 20px; max-width: 600px">
+      <div class="panel-title" style="display: flex; align-items: center; justify-content: space-between; gap: 10px">
+        <h3>Bulk import (CSV)</h3>
+        <button type="button" class="btn btn-ghost btn-sm" @click="downloadSampleCsv">Download sample CSV</button>
+      </div>
+      <p class="hint" style="margin-bottom: 10px">
         Upload a CSV with <code>Name, Email, Department</code> columns (header row required). Invitations are sent in
         batches via Resend so bulk imports are not limited by Supabase's 2/hour email cap.
       </p>
-      <input type="file" accept=".csv,text/csv" @change="onCsvSelected" />
+
+      <div
+        v-if="missingInviteSecrets.length"
+        style="margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--danger); background: var(--danger-soft); font-size: 12.5px; color: var(--danger)"
+      >
+        Resend bulk invite setup incomplete — missing server secret(s):
+        <strong>{{ missingInviteSecrets.join(', ') }}</strong>. Add them in your server environment secrets and restart
+        before sending invitations.
+      </div>
+      <div
+        v-else-if="inviteStatus?.fromDomainIsPlaceholder"
+        style="margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--brass); background: var(--brass-soft); font-size: 12.5px; color: var(--brass-strong)"
+      >
+        <code>LMS_FROM_EMAIL</code> is set to placeholder domain <strong>{{ inviteStatus.fromDomain }}</strong>. Verify
+        your sending domain at <strong>resend.com/domains</strong> and update <code>LMS_FROM_EMAIL</code> to send to
+        external employees.
+      </div>
+
+      <input ref="csvInputRef" type="file" accept=".csv,text/csv" aria-label="Upload employee CSV file" @change="onCsvSelected" />
       <p v-if="csvError" class="hint" style="color: var(--danger); margin-top: 8px">{{ csvError }}</p>
 
+      <div v-if="csvSkipped.length" style="margin-top: 10px; font-size: 12.5px; color: var(--brass-strong)">
+        <p style="margin-bottom: 4px; font-weight: 600">{{ csvSkipped.length }} row(s) skipped from CSV:</p>
+        <div v-for="(s, i) in csvSkipped.slice(0, 5)" :key="i">Line {{ s.line }}: {{ s.reason }}</div>
+        <p v-if="csvSkipped.length > 5" class="hint">…and {{ csvSkipped.length - 5 }} more skipped</p>
+      </div>
+
       <div v-if="csvPreview.length" style="margin-top: 12px">
-        <p class="hint">{{ csvPreview.length }} row(s) parsed:</p>
+        <p class="hint">{{ csvPreview.length }} valid row(s) ready to invite via Resend:</p>
         <div v-for="(r, i) in csvPreview.slice(0, 10)" :key="i" style="font-size: 12.5px; color: var(--ink-soft)">
-          {{ r.full_name }} — {{ r.email }} — {{ r.department }}
+          {{ r.full_name }} — {{ r.email }} — {{ r.department }}<span v-if="r.role"> ({{ r.role }})</span>
         </div>
         <p v-if="csvPreview.length > 10" class="hint">…and {{ csvPreview.length - 10 }} more</p>
-        <button class="btn btn-primary btn-sm" style="margin-top: 8px" :disabled="importing || retryingFailed" @click="runImport">
-          {{ importing ? `Inviting ${importProgress.done} / ${importProgress.total}…` : `Invite ${csvPreview.length} employee(s)` }}
+        <button class="btn btn-primary btn-sm" style="margin-top: 10px" :disabled="importing || retryingFailed" @click="runImport">
+          {{ importing ? `Sending batch (${importProgress.done} / ${importProgress.total})…` : `Invite ${csvPreview.length} employee(s)` }}
         </button>
+      </div>
+
+      <div v-if="(importing || retryingFailed) && importProgress.total > 0" style="margin-top: 12px">
+        <div class="progress">
+          <span :style="{ width: `${Math.round((importProgress.done / importProgress.total) * 100)}%` }"></span>
+        </div>
       </div>
 
       <div v-if="importResults.length" style="margin-top: 12px">

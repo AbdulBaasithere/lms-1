@@ -26,8 +26,53 @@ export interface BulkInviteResponse {
 
 const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 502, 503, 504])
 const MAX_ATTEMPTS_PER_ENDPOINT = 3
-const REQUEST_TIMEOUT_MS = 25_000
-const BULK_BATCH_SIZE = 5
+const REQUEST_TIMEOUT_MS = 45_000
+const BULK_BATCH_SIZE = 25
+
+export interface InviteServiceStatus {
+  configured: boolean
+  resendApiKeyPresent: boolean
+  inviteFromPresent: boolean
+  fromDomain: string | null
+  fromDomainIsPlaceholder: boolean
+  serviceRoleKeyPresent: boolean
+  supabaseUrlPresent: boolean
+  lmsPublicUrl: string | null
+}
+
+export async function fetchInviteServiceStatus(): Promise<InviteServiceStatus | null> {
+  try {
+    const res = await fetch('/api/diagnostics/env')
+    if (!res.ok) return null
+    const data = (await res.json()) as {
+      supabase?: { urlPresent?: boolean; serviceRoleKeyPresent?: boolean }
+      monitoringAndEmail?: {
+        inviteProvider?: string
+        resendApiKeyPresent?: boolean
+        inviteFromPresent?: boolean
+        fromDomain?: string | null
+        fromDomainIsPlaceholder?: boolean
+        lmsPublicUrl?: string | null
+      }
+    }
+    const resendApiKeyPresent = Boolean(data.monitoringAndEmail?.resendApiKeyPresent)
+    const inviteFromPresent = Boolean(data.monitoringAndEmail?.inviteFromPresent)
+    const serviceRoleKeyPresent = Boolean(data.supabase?.serviceRoleKeyPresent)
+    const supabaseUrlPresent = Boolean(data.supabase?.urlPresent)
+    return {
+      configured: resendApiKeyPresent && inviteFromPresent && serviceRoleKeyPresent && supabaseUrlPresent,
+      resendApiKeyPresent,
+      inviteFromPresent,
+      fromDomain: data.monitoringAndEmail?.fromDomain ?? null,
+      fromDomainIsPlaceholder: Boolean(data.monitoringAndEmail?.fromDomainIsPlaceholder),
+      serviceRoleKeyPresent,
+      supabaseUrlPresent,
+      lmsPublicUrl: data.monitoringAndEmail?.lmsPublicUrl ?? null,
+    }
+  } catch {
+    return null
+  }
+}
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))

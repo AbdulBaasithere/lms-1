@@ -1,3 +1,5 @@
+import { isReservedRecipientDomain } from './resendBatch'
+
 export interface ParsedEmployeeRow {
   full_name: string
   email: string
@@ -5,19 +7,48 @@ export interface ParsedEmployeeRow {
   role?: string
 }
 
-/**
- * Parses a CSV with a header row containing Name, Email, Department (and optional Role).
- * Handles UTF-8 BOM, quoted values with commas, and semicolon-delimited spreadsheets.
- */
-export function parseEmployeeCsv(text: string): ParsedEmployeeRow[] {
-  const clean = text.replace(/^\uFEFF/, '')
-  const lines = clean
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-  if (lines.length < 2) return []
+export interface CsvSkippedRow {
+  line: number
+  reason: string
+  raw: string
+}
 
-  const firstLine = lines[0] as string
+export interface ParsedEmployeeCsvResult {
+  rows: ParsedEmployeeRow[]
+  skipped: CsvSkippedRow[]
+  headerError?: string
+}
+
+export const SAMPLE_EMPLOYEE_CSV = [
+  'Name,Email,Department',
+  'Jane Doe,jane.doe@company.com,Operations',
+  'John Smith,john.smith@company.com,Safety',
+].join('\n')
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+/**
+ * Parses a CSV with a header row containing Name, Email, Department (and optional Role),
+ * reporting skipped invalid, reserved-domain, or duplicate rows so admins can review before sending invites.
+ */
+export function parseEmployeeCsvDetailed(text: string): ParsedEmployeeCsvResult {
+  const clean = text.replace(/^\uFEFF/, '')
+  const rawLines = clean.split(/\r?\n/)
+  const nonEmptyLines: { lineNo: number; text: string }[] = []
+  rawLines.forEach((raw, idx) => {
+    const trimmed = raw.trim()
+    if (trimmed) nonEmptyLines.push({ lineNo: idx + 1, text: trimmed })
+  })
+
+  if (nonEmptyLines.length < 2) {
+    return {
+      rows: [],
+      skipped: [],
+      headerError: 'CSV must include a header row (Name, Email, Department) and at least one employee row.',
+    }
+  }
+
+  const firstLine = nonEmptyLines[0]!.text
   const delimiter = !firstLine.includes(',') && firstLine.includes(';') ? ';' : ','
 
   function splitLine(line: string): string[] {
@@ -49,16 +80,48 @@ export function parseEmployeeCsv(text: string): ParsedEmployeeRow[] {
   const emailIdx = header.findIndex((h) => h.includes('email'))
   const deptIdx = header.findIndex((h) => h.includes('department') || h.includes('audience') || h.includes('team'))
   const roleIdx = header.findIndex((h) => h === 'role' || h.includes('role'))
-  if (nameIdx === -1 || emailIdx === -1) return []
+  if (nameIdx === -1 || emailIdx === -1) {
+    return {
+      rows: [],
+      skipped: [],
+      headerError: 'Missing required columns. Header row must include Name and Email (Department recommended).',
+    }
+  }
 
   const rows: ParsedEmployeeRow[] = []
-  for (const line of lines.slice(1)) {
-    const cells = splitLine(line)
-    const full_name = cells[nameIdx]?.trim()
-    const email = cells[emailIdx]?.trim().toLowerCase()
+  const skipped: CsvSkippedRow[] = []
+  const seenEmails = new Set<string>()
+
+  for (const entry of nonEmptyLines.slice(1)) {
+    const cells = splitLine(entry.text)
+    const full_name = cells[nameIdx]?.trim() ?? ''
+    const email = (cells[emailIdx]?.trim() ?? '').toLowerCase()
     const department = (deptIdx !== -1 ? cells[deptIdx]?.trim() : '') || 'General'
     const rawRole = roleIdx !== -1 ? cells[roleIdx]?.trim().toLowerCase() : undefined
-    if (!full_name || !email || !email.includes('@')) continue
+
+    if (!full_name) {
+      skipped.push({ line: entry.lineNo, reason: 'Missing Name', raw: entry.text })
+      continue
+    }
+    if (!email || !EMAIL_RE.test(email)) {
+      skipped.push({ line: entry.lineNo, reason: `Invalid or missing Email (${email || 'empty'})`, raw: entry.text })
+      continue
+    }
+    const reservedDomain = isReservedRecipientDomain(email)
+    if (reservedDomain) {
+      skipped.push({
+        line: entry.lineNo,
+        reason: `Reserved test domain (${reservedDomain}) cannot receive Resend emails`,
+        raw: entry.text,
+      })
+      continue
+    }
+    if (seenEmails.has(email)) {
+      skipped.push({ line: entry.lineNo, reason: `Duplicate Email (${email})`, raw: entry.text })
+      continue
+    }
+
+    seenEmails.add(email)
     rows.push({
       full_name,
       email,
@@ -66,8 +129,18 @@ export function parseEmployeeCsv(text: string): ParsedEmployeeRow[] {
       ...(rawRole && ['employee', 'hr', 'manager', 'admin'].includes(rawRole) ? { role: rawRole } : {}),
     })
   }
-  return rows
+
+  return { rows, skipped }
 }
+
+/**
+ * Parses a CSV with a header row containing Name, Email, Department (and optional Role).
+ * Handles UTF-8 BOM, quoted values with commas, and semicolon-delimited spreadsheets.
+ */
+export function parseEmployeeCsv(text: string): ParsedEmployeeRow[] {
+  return parseEmployeeCsvDetailed(text).rows
+}
+
 
 export interface CsvColumn<T> {
   header: string

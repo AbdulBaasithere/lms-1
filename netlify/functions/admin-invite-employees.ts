@@ -1,23 +1,16 @@
 // Netlify Function — bulk-invites employees from the CSV import UI (src/views/admin/EmployeesView.vue).
 // Runs server-side so it can use the Supabase service role key, which must never reach the browser.
-//
-// Requires these environment variables in the Netlify dashboard (Site settings → Environment variables):
-//   SUPABASE_URL               (same value as VITE_SUPABASE_URL)
-//   SUPABASE_SERVICE_ROLE_KEY  (Supabase → Settings → API → "service_role" secret key — NOT the
-//                                publishable/anon key already used client-side)
-//
-// Auth model: the caller must be a signed-in admin. We verify the bearer token they send against
-// Supabase Auth, then check their profiles.role — only then do we use the service-role client to
-// invite anyone. This keeps the service-role key itself fully server-side while still gating the
-// endpoint properly (no open invite-anyone-you-want endpoint).
 
 import { createClient } from '@supabase/supabase-js'
 import {
-  createAndSendInviteViaResend,
+  buildInviteEmailPayload,
+  generateInviteLinkForEmployee,
   getResendInviteConfig,
-  RESEND_INTER_SEND_DELAY_MS,
+  isReservedRecipientDomain,
   resolvePublicRedirectUrl,
-  sleep,
+  resolveResendSender,
+  sendBatchResendEmails,
+  type ResendEmailObject,
 } from './_shared/resend-invite'
 
 interface InviteRow {
@@ -36,8 +29,8 @@ function json(body: unknown, status = 200) {
 export default async (req: Request) => {
   if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
 
-  const supabaseUrl = process.env.SUPABASE_URL
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
+  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
   if (!supabaseUrl || !serviceRoleKey) {
     return json({ error: 'Server is not configured for invites yet.' }, 500)
   }
@@ -48,7 +41,7 @@ export default async (req: Request) => {
   }
 
   const authHeader = req.headers.get('authorization') ?? ''
-  const token = authHeader.replace(/^Bearer\s+/i, '')
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim()
   if (!token) return json({ error: 'Missing auth token' }, 401)
 
   const admin = createClient(supabaseUrl, serviceRoleKey)
@@ -74,7 +67,23 @@ export default async (req: Request) => {
   if (rows.length > 100) return json({ error: 'Max 100 rows per import' }, 400)
 
   const redirectTo = resolvePublicRedirectUrl(req)
-  const results: { email: string; success: boolean; provider?: string; messageId?: string; error?: string }[] = []
+  const resolvedSender = await resolveResendSender(resendConfig.apiKey, resendConfig.from)
+  const results: { email: string; success: boolean; provider?: string; messageId?: string; error?: string }[] =
+    Array.from({ length: rows.length })
+
+  interface PreparedInvite {
+    rowIndex: number
+    email: string
+    fullName: string
+    department: string
+    role: string
+    userId: string
+    createdNewUser: boolean
+    payload: ResendEmailObject
+  }
+
+  const prepared: PreparedInvite[] = []
+  const seenEmails = new Set<string>()
 
   for (let idx = 0; idx < rows.length; idx++) {
     const row = rows[idx]!
@@ -84,17 +93,30 @@ export default async (req: Request) => {
     const role = row.role && VALID_ROLES.has(row.role) ? row.role : 'employee'
 
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-      results.push({ email: row.email ?? '(missing email)', success: false, error: 'Invalid email address.' })
+      results[idx] = { email: row.email ?? '(missing email)', success: false, error: 'Invalid email address.' }
+      continue
+    }
+    const reservedDomain = isReservedRecipientDomain(email)
+    if (reservedDomain) {
+      results[idx] = {
+        email,
+        success: false,
+        error: `Reserved test domain (${reservedDomain}) cannot receive real emails — replace with a valid email address.`,
+      }
       continue
     }
     if (!fullName) {
-      results.push({ email, success: false, error: 'Full name is required.' })
+      results[idx] = { email, success: false, error: 'Full name is required.' }
       continue
     }
+    if (seenEmails.has(email)) {
+      results[idx] = { email, success: false, error: 'Duplicate email in batch.' }
+      continue
+    }
+    seenEmails.add(email)
 
-    const outcome = await createAndSendInviteViaResend({
+    const linkRes = await generateInviteLinkForEmployee({
       admin,
-      resendConfig,
       email,
       fullName,
       department,
@@ -102,16 +124,71 @@ export default async (req: Request) => {
       redirectTo,
     })
 
-    if (outcome.ok) {
-      results.push({ email, success: true, provider: 'resend', messageId: outcome.messageId })
-    } else {
-      results.push({ email, success: false, provider: 'resend', error: outcome.error })
+    if (!linkRes.ok) {
+      results[idx] = { email, success: false, provider: 'resend', error: linkRes.error }
+      continue
     }
 
-    if (idx < rows.length - 1) {
-      await sleep(RESEND_INTER_SEND_DELAY_MS)
+    prepared.push({
+      rowIndex: idx,
+      email,
+      fullName,
+      department,
+      role,
+      userId: linkRes.userId,
+      createdNewUser: linkRes.createdNewUser,
+      payload: buildInviteEmailPayload({
+        from: resolvedSender.from,
+        organizationName: resendConfig.organizationName,
+        to: email,
+        fullName,
+        department,
+        role,
+        actionLink: linkRes.actionLink,
+      }),
+    })
+  }
+
+  let deliveryMode: 'batch' | 'single' = 'batch'
+  if (prepared.length > 0) {
+    const dispatched = await sendBatchResendEmails(
+      resendConfig.apiKey,
+      prepared.map((p) => p.payload),
+      resendConfig.from,
+    )
+    deliveryMode = dispatched.mode
+
+    for (let i = 0; i < prepared.length; i++) {
+      const item = prepared[i]!
+      const outcome = dispatched.outcomes[i]!
+      if (outcome.ok) {
+        await admin
+          .from('profiles')
+          .update({ role: item.role, full_name: item.fullName, department: item.department })
+          .eq('id', item.userId)
+        results[item.rowIndex] = {
+          email: item.email,
+          success: true,
+          provider: 'resend',
+          messageId: outcome.messageId,
+        }
+      } else {
+        if (item.createdNewUser) {
+          try {
+            await admin.auth.admin.deleteUser(item.userId)
+          } catch (cleanupErr) {
+            console.warn(`[invite:cleanup] failed to roll back uninvited user=${item.userId}:`, cleanupErr)
+          }
+        }
+        results[item.rowIndex] = {
+          email: item.email,
+          success: false,
+          provider: 'resend',
+          error: outcome.error,
+        }
+      }
     }
   }
 
-  return json({ results, provider: 'resend' }, 200)
+  return json({ results, provider: 'resend', mode: deliveryMode }, 200)
 }

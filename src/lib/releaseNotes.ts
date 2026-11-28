@@ -8,6 +8,19 @@ export interface ReleaseNote {
 // Newest first. Add a new entry here whenever APP_VERSION is bumped in version.ts.
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: 'v5.2',
+    date: '2026-11-27',
+    title: 'Obsidian & Crimson Theme Refresh, Academy Placement & Resend Bulk Import Upgrade',
+    changes: [
+      'Design Refresh (Obsidian & Crimson) — Updated the app-wide visual system across light and dark modes with Obsidian/Slate surfaces, Crimson (#dd3333) accents, ambient radial lighting, and Syne display typography paired with Plus Jakarta Sans and IBM Plex Mono.',
+      'Sign-In & Registration Portal — Redesigned the authentication screen with a split-card layout, achievement milestone showcase, live build badge, inline theme toggle, and clearer Supabase configuration notices.',
+      'Navigation Order — Moved Academy Tutorials to the final navigation slot in both the Employee and Admin sidebars and mobile tab bars so core learning and management views stay first.',
+      'Bulk Employee CSV Import via Resend — Upgraded Admin → Employees CSV import to send invitations through the Resend Batch API in chunks of 25 with a live batch progress bar, a Download sample CSV template button, and selective Retry Failed Invites.',
+      'CSV Validation & Skipped-Row Reporting — Added detailed row-by-row CSV validation with line-numbered skip reasons for missing names, malformed addresses, duplicate emails, and reserved test domains (such as example.com) so dummy or invalid rows cannot poison valid batches.',
+      'Resend Sender Auto-Resolution & Setup Diagnostics — Added automatic verified-domain lookup via Resend (with safe fallback to onboarding@resend.dev when LMS_FROM_EMAIL uses an unverified placeholder domain), in-app setup banners for missing server secrets or placeholder sender domains, and fast-fail handling without redundant retries on 4xx rejections.',
+    ],
+  },
+  {
     version: 'v5.1',
     date: '2026-11-26',
     title: 'Captain Academy, Interactive Onboarding Tour & AI Quiz Customisation',

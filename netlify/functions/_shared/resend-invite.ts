@@ -1,4 +1,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  buildInviteEmailPayload,
+  extractEmailDomain,
+  isPlaceholderSenderDomain,
+  isResendDomainUnverifiedError,
+  isResendTestingModeError,
+  isReservedRecipientDomain,
+  parseResendBatchResponse,
+  rewriteSenderWithVerifiedDomain,
+  sanitizeHttpUrl,
+  type ResendEmailObject,
+} from '../../src/lib/resendBatch'
 
 export const RESEND_INTER_SEND_DELAY_MS = 550
 
@@ -6,30 +18,23 @@ export function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
 export function resolvePublicRedirectUrl(req: Request): string | undefined {
-  const configured = (process.env.LMS_PUBLIC_URL || '').trim()
-  if (configured && /^https?:\/\//i.test(configured)) {
+  const configured = sanitizeHttpUrl(process.env.LMS_PUBLIC_URL || '')
+  if (configured) {
     return `${configured.replace(/\/+$/, '')}/app`
   }
 
-  const origin = (req.headers.get('origin') || '').trim()
-  if (origin && /^https?:\/\//i.test(origin)) {
+  const origin = sanitizeHttpUrl(req.headers.get('origin') || '')
+  if (origin) {
     return `${origin.replace(/\/+$/, '')}/app`
   }
 
-  const proto = (req.headers.get('x-forwarded-proto') || '').split(',')[0]?.trim() || 'https'
+  const protoHeader = (req.headers.get('x-forwarded-proto') || '').split(',')[0]?.trim()
   const host = (req.headers.get('x-forwarded-host') || req.headers.get('host') || '').split(',')[0]?.trim()
   if (host) {
-    return `${proto}://${host}/app`
+    const proto = protoHeader === 'http' || protoHeader === 'https' ? protoHeader : 'https'
+    const candidate = sanitizeHttpUrl(`${proto}://${host}`)
+    if (candidate) return `${candidate.replace(/\/+$/, '')}/app`
   }
 
   return undefined
@@ -49,77 +54,77 @@ export function getResendInviteConfig(): { apiKey: string; from: string; organiz
   return { apiKey, from, organizationName }
 }
 
-async function sendInviteEmailViaResend(params: {
-  apiKey: string
-  from: string
-  organizationName: string
-  to: string
-  fullName: string
-  department: string
-  role: string
-  actionLink: string
-}): Promise<{ ok: true; messageId?: string } | { ok: false; error: string }> {
-  const firstName = params.fullName.split(/\s+/)[0] || params.fullName
-  const safeOrg = escapeHtml(params.organizationName)
-  const safeName = escapeHtml(firstName)
-  const safeDept = escapeHtml(params.department)
-  const safeRole = escapeHtml(params.role.toUpperCase())
-  const safeLink = escapeHtml(params.actionLink)
+async function fetchFirstVerifiedResendDomain(apiKey: string): Promise<string | null> {
+  try {
+    const res = await fetch('https://api.resend.com/domains', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    })
+    if (!res.ok) return null
+    const json = (await res.json()) as { data?: Array<{ name?: string; status?: string }> }
+    return json.data?.find((d) => d.status === 'verified' && d.name)?.name?.trim().toLowerCase() ?? null
+  } catch {
+    return null
+  }
+}
 
-  const subject = `You're invited to ${params.organizationName}`
-  const html = `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #172033; line-height: 1.55;">
-      <div style="background: #0f1b33; color: #ffffff; padding: 18px 22px; border-radius: 12px 12px 0 0;">
-        <strong style="font-size: 16px; letter-spacing: 0.2px;">${safeOrg}</strong>
-      </div>
-      <div style="border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 12px 12px; padding: 24px; background: #ffffff;">
-        <h2 style="margin: 0 0 12px; font-size: 20px; color: #0f1b33;">Welcome, ${safeName}</h2>
-        <p style="margin: 0 0 14px;">You have been invited to join <strong>${safeOrg}</strong>.</p>
-        <p style="margin: 0 0 18px; font-size: 14px; color: #475569;">
-          <strong>Department:</strong> ${safeDept}<br />
-          <strong>Role:</strong> ${safeRole}
-        </p>
-        <p style="margin: 0 0 22px;">
-          <a href="${safeLink}" style="display: inline-block; background: #2f5be8; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 20px; border-radius: 8px;">
-            Accept Invitation &amp; Open ${safeOrg}
-          </a>
-        </p>
-        <p style="margin: 0 0 8px; font-size: 12.5px; color: #64748b;">
-          If the button doesn't work, copy and paste this link into your browser:
-        </p>
-        <p style="margin: 0; font-size: 12px; word-break: break-all; color: #334155;">${safeLink}</p>
-      </div>
-    </div>
-  `.trim()
+export async function resolveResendSender(
+  apiKey: string,
+  configuredFrom: string,
+  forceLookup = false,
+): Promise<{ from: string; verifiedDomain: string | null; usingTestingFallback: boolean }> {
+  const placeholderDomain = isPlaceholderSenderDomain(configuredFrom)
+  if (!placeholderDomain && !forceLookup) {
+    return { from: configuredFrom, verifiedDomain: null, usingTestingFallback: false }
+  }
 
-  const text = [
-    `Welcome to ${params.organizationName}, ${firstName}!`,
-    '',
-    `Department: ${params.department}`,
-    `Role: ${params.role}`,
-    '',
-    `Accept your invitation and access the LMS here:`,
-    params.actionLink,
-  ].join('\n')
+  const verifiedDomain = await fetchFirstVerifiedResendDomain(apiKey)
+  if (verifiedDomain) {
+    return {
+      from: rewriteSenderWithVerifiedDomain(configuredFrom, verifiedDomain),
+      verifiedDomain,
+      usingTestingFallback: false,
+    }
+  }
 
+  const nameMatch = configuredFrom.match(/^(.+?)\s*<[^>]+>$/)
+  const displayName = nameMatch?.[1]?.replace(/^["']|["']$/g, '').trim() || 'Captain LMS'
+  return {
+    from: `${displayName} <onboarding@resend.dev>`,
+    verifiedDomain: null,
+    usingTestingFallback: true,
+  }
+}
+
+function formatFriendlyResendError(status: number, parsedMessage: string, configuredFrom: string): string {
+  if (isResendTestingModeError(parsedMessage)) {
+    const configuredDomain = extractEmailDomain(configuredFrom)
+    return `Resend is in testing mode (no verified domain${configuredDomain ? `; "${configuredDomain}" is not verified` : ''}). Verify your domain at https://resend.com/domains and set LMS_FROM_EMAIL to an address on that domain to send to external recipients.`
+  }
+  if (isResendDomainUnverifiedError(parsedMessage)) {
+    const domain = extractEmailDomain(configuredFrom)
+    return `Sender domain "${domain || 'configured domain'}" is not verified in Resend. Verify your domain at https://resend.com/domains and update LMS_FROM_EMAIL.`
+  }
+  return `Resend HTTP ${status}: ${parsedMessage.slice(0, 220)}`
+}
+
+export async function sendSingleResendEmail(
+  apiKey: string,
+  payload: ResendEmailObject,
+  configuredFrom: string,
+): Promise<{ ok: true; messageId?: string } | { ok: false; status?: number; rawMessage?: string; error: string }> {
   const maxAttempts = 3
   let lastError = 'Resend request failed.'
+  const recipient = payload.to[0]
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${params.apiKey}`,
+          Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          from: params.from,
-          to: [params.to],
-          subject,
-          html,
-          text,
-        }),
+        body: JSON.stringify(payload),
       })
 
       const rawBody = await res.text()
@@ -130,7 +135,7 @@ async function sendInviteEmailViaResend(params: {
         } catch {
           // Ignore non-JSON body on 2xx
         }
-        console.info(`[invite:resend] delivered to=${params.to} attempt=${attempt} messageId=${messageId ?? 'n/a'}`)
+        console.info(`[invite:resend] delivered to=${recipient} attempt=${attempt} messageId=${messageId ?? 'n/a'}`)
         return { ok: true, messageId }
       }
 
@@ -142,22 +147,17 @@ async function sendInviteEmailViaResend(params: {
         // Use raw text
       }
 
-      lastError = `Resend HTTP ${res.status}: ${parsedMessage.slice(0, 220)}`
+      lastError = formatFriendlyResendError(res.status, parsedMessage, configuredFrom)
       const retryable = res.status === 429 || res.status >= 500
-      console.warn(`[invite:resend] attempt=${attempt}/${maxAttempts} failed to=${params.to} status=${res.status}: ${parsedMessage.slice(0, 180)}`)
-
       if (retryable && attempt < maxAttempts) {
         const retryAfterSec = Number(res.headers.get('retry-after') || '0')
-        const backoffMs = retryAfterSec > 0 ? retryAfterSec * 1000 : 1000 * attempt
-        await sleep(backoffMs)
+        await sleep(retryAfterSec > 0 ? retryAfterSec * 1000 : 1000 * attempt)
         continue
       }
 
-      return { ok: false, error: lastError }
+      return { ok: false, status: res.status, rawMessage: parsedMessage, error: lastError }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      lastError = `Resend network error: ${msg}`
-      console.warn(`[invite:resend] network error attempt=${attempt}/${maxAttempts} to=${params.to}: ${msg}`)
+      lastError = `Resend network error: ${err instanceof Error ? err.message : String(err)}`
       if (attempt < maxAttempts) {
         await sleep(800 * attempt)
         continue
@@ -167,6 +167,171 @@ async function sendInviteEmailViaResend(params: {
   }
 
   return { ok: false, error: lastError }
+}
+
+export async function sendBatchResendEmails(
+  apiKey: string,
+  payloads: ResendEmailObject[],
+  configuredFrom: string,
+): Promise<{
+  mode: 'batch' | 'single'
+  outcomes: Array<{ ok: true; messageId?: string } | { ok: false; error: string }>
+}> {
+  if (payloads.length === 1) {
+    const single = await sendSingleResendEmail(apiKey, payloads[0]!, configuredFrom)
+    return { mode: 'single', outcomes: [single.ok ? single : { ok: false, error: single.error }] }
+  }
+
+  let activePayloads = payloads
+  let triedSenderResolution = false
+  const maxAttempts = 3
+  let lastBatchError = 'Resend batch request failed.'
+  let lastStatus = 0
+  let lastRawMessage = ''
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch('https://api.resend.com/emails/batch', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(activePayloads),
+      })
+
+      const rawBody = await res.text()
+      if (res.ok) {
+        const parsed = parseResendBatchResponse(rawBody, activePayloads.length)
+        if (parsed.ok) {
+          console.info(`[invite:resend-batch] delivered count=${activePayloads.length} attempt=${attempt}`)
+          return {
+            mode: 'batch',
+            outcomes: parsed.ids.map((id) => ({ ok: true as const, messageId: id })),
+          }
+        }
+        lastBatchError = parsed.error
+        break
+      }
+
+      let parsedMessage = rawBody
+      try {
+        const jsonErr = JSON.parse(rawBody) as { message?: string }
+        if (jsonErr.message) parsedMessage = jsonErr.message
+      } catch {
+        // Use raw text
+      }
+
+      lastStatus = res.status
+      lastRawMessage = parsedMessage
+      lastBatchError = formatFriendlyResendError(res.status, parsedMessage, configuredFrom)
+
+      if (res.status === 403 && isResendDomainUnverifiedError(parsedMessage) && !triedSenderResolution) {
+        triedSenderResolution = true
+        const resolved = await resolveResendSender(apiKey, activePayloads[0]!.from, true)
+        if (resolved.from !== activePayloads[0]!.from) {
+          activePayloads = activePayloads.map((p) => ({ ...p, from: resolved.from }))
+          attempt = 0
+          continue
+        }
+      }
+
+      const retryable = res.status === 429 || res.status >= 500
+      if (retryable && attempt < maxAttempts) {
+        const retryAfterSec = Number(res.headers.get('retry-after') || '0')
+        await sleep(retryAfterSec > 0 ? retryAfterSec * 1000 : 1000 * attempt)
+        continue
+      }
+      if (res.status === 401 || (res.status === 403 && !isResendTestingModeError(parsedMessage))) {
+        return {
+          mode: 'batch',
+          outcomes: activePayloads.map(() => ({ ok: false as const, error: lastBatchError })),
+        }
+      }
+      break
+    } catch (err) {
+      lastBatchError = `Resend batch network error: ${err instanceof Error ? err.message : String(err)}`
+      if (attempt < maxAttempts) {
+        await sleep(800 * attempt)
+        continue
+      }
+    }
+  }
+
+  if (lastStatus === 403 && !isResendTestingModeError(lastRawMessage)) {
+    return {
+      mode: 'batch',
+      outcomes: activePayloads.map(() => ({ ok: false as const, error: lastBatchError })),
+    }
+  }
+
+  const outcomes: Array<{ ok: true; messageId?: string } | { ok: false; error: string }> = []
+  for (let i = 0; i < activePayloads.length; i++) {
+    const res = await sendSingleResendEmail(apiKey, activePayloads[i]!, configuredFrom)
+    outcomes.push(res.ok ? res : { ok: false, error: res.error })
+    if (i < activePayloads.length - 1) await sleep(RESEND_INTER_SEND_DELAY_MS)
+  }
+  return { mode: 'single', outcomes }
+}
+
+export async function generateInviteLinkForEmployee(params: {
+  admin: SupabaseClient
+  email: string
+  fullName: string
+  department: string
+  role: string
+  redirectTo?: string
+}): Promise<{ ok: true; userId: string; actionLink: string; createdNewUser: boolean } | { ok: false; error: string }> {
+  const { admin, email, fullName, department, role, redirectTo } = params
+
+  const linkOptions = {
+    data: { full_name: fullName, department, role },
+    ...(redirectTo ? { redirectTo } : {}),
+  }
+
+  const inviteLinkRes = await admin.auth.admin.generateLink({
+    type: 'invite',
+    email,
+    options: linkOptions,
+  })
+
+  if (!inviteLinkRes.error && inviteLinkRes.data?.user && inviteLinkRes.data?.properties?.action_link) {
+    return {
+      ok: true,
+      userId: inviteLinkRes.data.user.id,
+      actionLink: inviteLinkRes.data.properties.action_link,
+      createdNewUser: true,
+    }
+  }
+
+  const inviteErrMsg = inviteLinkRes.error?.message || 'Could not generate invite link.'
+  const alreadyRegistered = /already.*registered|already exists|duplicate|email_exists/i.test(inviteErrMsg)
+
+  if (!alreadyRegistered) {
+    return { ok: false, error: inviteErrMsg }
+  }
+
+  const magicLinkRes = await admin.auth.admin.generateLink({
+    type: 'magiclink',
+    email,
+    options: redirectTo ? { redirectTo } : undefined,
+  })
+
+  if (magicLinkRes.error || !magicLinkRes.data?.user || !magicLinkRes.data?.properties?.action_link) {
+    return { ok: false, error: inviteErrMsg }
+  }
+
+  const existingUser = magicLinkRes.data.user
+  if (existingUser.email_confirmed_at || existingUser.last_sign_in_at) {
+    return { ok: false, error: 'A user with this email address is already registered and active.' }
+  }
+
+  return {
+    ok: true,
+    userId: existingUser.id,
+    actionLink: magicLinkRes.data.properties.action_link,
+    createdNewUser: false,
+  }
 }
 
 export async function createAndSendInviteViaResend(params: {
@@ -180,71 +345,50 @@ export async function createAndSendInviteViaResend(params: {
 }): Promise<{ ok: true; userId: string; messageId?: string } | { ok: false; error: string }> {
   const { admin, resendConfig, email, fullName, department, role, redirectTo } = params
 
-  let userId: string | null = null
-  let actionLink: string | null = null
-  let createdNewUser = false
-
-  const linkOptions = {
-    data: { full_name: fullName, department, role: 'employee' },
-    ...(redirectTo ? { redirectTo } : {}),
+  const reservedDomain = isReservedRecipientDomain(email)
+  if (reservedDomain) {
+    return {
+      ok: false,
+      error: `Reserved test domain (${reservedDomain}) cannot receive real emails — replace with a valid email address.`,
+    }
   }
 
-  const inviteLinkRes = await admin.auth.admin.generateLink({
-    type: 'invite',
+  const linkRes = await generateInviteLinkForEmployee({
+    admin,
     email,
-    options: linkOptions,
+    fullName,
+    department,
+    role,
+    redirectTo,
   })
+  if (!linkRes.ok) return linkRes
 
-  if (!inviteLinkRes.error && inviteLinkRes.data?.user && inviteLinkRes.data?.properties?.action_link) {
-    userId = inviteLinkRes.data.user.id
-    actionLink = inviteLinkRes.data.properties.action_link
-    createdNewUser = true
-  } else {
-    const inviteErrMsg = inviteLinkRes.error?.message || 'Could not generate invite link.'
-    const alreadyRegistered = /already.*registered|already exists|duplicate|email_exists/i.test(inviteErrMsg)
-
-    if (!alreadyRegistered) {
-      console.warn(`[invite:supabase] generateLink(invite) failed email=${email}: ${inviteErrMsg}`)
-      return { ok: false, error: inviteErrMsg }
-    }
-
-    const magicLinkRes = await admin.auth.admin.generateLink({
-      type: 'magiclink',
-      email,
-      options: redirectTo ? { redirectTo } : undefined,
-    })
-
-    if (magicLinkRes.error || !magicLinkRes.data?.user || !magicLinkRes.data?.properties?.action_link) {
-      console.warn(`[invite:supabase] magiclink fallback failed email=${email}: ${magicLinkRes.error?.message ?? inviteErrMsg}`)
-      return { ok: false, error: inviteErrMsg }
-    }
-
-    const existingUser = magicLinkRes.data.user
-    if (existingUser.email_confirmed_at || existingUser.last_sign_in_at) {
-      return { ok: false, error: 'A user with this email address is already registered and active.' }
-    }
-
-    userId = existingUser.id
-    actionLink = magicLinkRes.data.properties.action_link
-  }
-
-  const sendResult = await sendInviteEmailViaResend({
-    apiKey: resendConfig.apiKey,
-    from: resendConfig.from,
+  const resolvedSender = await resolveResendSender(resendConfig.apiKey, resendConfig.from)
+  let payload = buildInviteEmailPayload({
+    from: resolvedSender.from,
     organizationName: resendConfig.organizationName,
     to: email,
     fullName,
     department,
     role,
-    actionLink,
+    actionLink: linkRes.actionLink,
   })
 
+  let sendResult = await sendSingleResendEmail(resendConfig.apiKey, payload, resendConfig.from)
+  if (!sendResult.ok && sendResult.status === 403 && isResendDomainUnverifiedError(sendResult.rawMessage || '')) {
+    const retrySender = await resolveResendSender(resendConfig.apiKey, resendConfig.from, true)
+    if (retrySender.from !== payload.from) {
+      payload = { ...payload, from: retrySender.from }
+      sendResult = await sendSingleResendEmail(resendConfig.apiKey, payload, resendConfig.from)
+    }
+  }
+
   if (!sendResult.ok) {
-    if (createdNewUser && userId) {
+    if (linkRes.createdNewUser) {
       try {
-        await admin.auth.admin.deleteUser(userId)
+        await admin.auth.admin.deleteUser(linkRes.userId)
       } catch (cleanupErr) {
-        console.warn(`[invite:cleanup] failed to roll back uninvited user=${userId}:`, cleanupErr)
+        console.warn(`[invite:cleanup] failed to roll back uninvited user=${linkRes.userId}:`, cleanupErr)
       }
     }
     return { ok: false, error: sendResult.error }
@@ -253,11 +397,13 @@ export async function createAndSendInviteViaResend(params: {
   const { error: profileErr } = await admin
     .from('profiles')
     .update({ role, full_name: fullName, department })
-    .eq('id', userId)
+    .eq('id', linkRes.userId)
 
   if (profileErr) {
-    console.warn(`[invite:profile] profile update failed user=${userId}: ${profileErr.message}`)
+    console.warn(`[invite:profile] profile update failed user=${linkRes.userId}: ${profileErr.message}`)
   }
 
-  return { ok: true, userId, messageId: sendResult.messageId }
+  return { ok: true, userId: linkRes.userId, messageId: sendResult.messageId }
 }
+
+export { buildInviteEmailPayload, isReservedRecipientDomain, type ResendEmailObject }
