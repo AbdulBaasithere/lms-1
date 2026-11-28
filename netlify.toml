@@ -3,6 +3,14 @@
   publish = "dist"
   functions = "netlify/functions"
 
+# Secrets scanning: these variables hold non-sensitive configuration that
+# legitimately appears in source files or the client bundle (VITE_* values are
+# inlined by Vite by design; the Supabase key is the publishable key). Real
+# secrets (RESEND_API_KEY, GEMINI_API_KEY, SUPABASE_SERVICE_ROLE_KEY,
+# CRON_SECRET, ...) are intentionally NOT listed and remain scanned.
+[build.environment]
+  SECRETS_SCAN_OMIT_KEYS = "VITE_SUPABASE_URL,VITE_SUPABASE_ANON_KEY,SUPABASE_URL,SUPABASE_ANON_KEY,EMAIL_PROVIDER,ORGANIZATION_NAME,LMS_PUBLIC_URL,LMS_FROM_EMAIL,DIGEST_FROM,GEMINI_MODEL"
+
 [functions]
   node_bundler = "esbuild"
 
