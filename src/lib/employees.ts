@@ -41,41 +41,62 @@ export interface InviteServiceStatus {
 }
 
 export async function fetchInviteServiceStatus(): Promise<InviteServiceStatus | null> {
-  try {
-    const res = await fetch('/api/diagnostics/env')
-    if (!res.ok) return null
-    const data = (await res.json()) as {
-      supabase?: { urlPresent?: boolean; serviceRoleKeyPresent?: boolean }
-      monitoringAndEmail?: {
-        inviteProvider?: string
-        resendApiKeyPresent?: boolean
-        inviteFromPresent?: boolean
-        fromDomain?: string | null
-        fromDomainIsPlaceholder?: boolean
-        lmsPublicUrl?: string | null
+  for (const endpoint of ['/api/diagnostics/env', '/api/diagnostics-env', '/.netlify/functions/diagnostics-env']) {
+    try {
+      const res = await fetch(endpoint)
+      const contentType = res.headers.get('content-type') || ''
+      if (!res.ok || !contentType.includes('application/json')) continue
+      const data = (await res.json()) as {
+        supabase?: { urlPresent?: boolean; serviceRoleKeyPresent?: boolean }
+        monitoringAndEmail?: {
+          inviteProvider?: string
+          resendApiKeyPresent?: boolean
+          inviteFromPresent?: boolean
+          fromDomain?: string | null
+          fromDomainIsPlaceholder?: boolean
+          lmsPublicUrl?: string | null
+        }
       }
+      const resendApiKeyPresent = Boolean(data.monitoringAndEmail?.resendApiKeyPresent)
+      const inviteFromPresent = Boolean(data.monitoringAndEmail?.inviteFromPresent)
+      const serviceRoleKeyPresent = Boolean(data.supabase?.serviceRoleKeyPresent)
+      const supabaseUrlPresent = Boolean(data.supabase?.urlPresent)
+      return {
+        configured: resendApiKeyPresent && serviceRoleKeyPresent && supabaseUrlPresent,
+        resendApiKeyPresent,
+        inviteFromPresent,
+        fromDomain: data.monitoringAndEmail?.fromDomain ?? null,
+        fromDomainIsPlaceholder: Boolean(data.monitoringAndEmail?.fromDomainIsPlaceholder),
+        serviceRoleKeyPresent,
+        supabaseUrlPresent,
+        lmsPublicUrl: data.monitoringAndEmail?.lmsPublicUrl ?? null,
+      }
+    } catch {
+      // Try next diagnostics endpoint
     }
-    const resendApiKeyPresent = Boolean(data.monitoringAndEmail?.resendApiKeyPresent)
-    const inviteFromPresent = Boolean(data.monitoringAndEmail?.inviteFromPresent)
-    const serviceRoleKeyPresent = Boolean(data.supabase?.serviceRoleKeyPresent)
-    const supabaseUrlPresent = Boolean(data.supabase?.urlPresent)
-    return {
-      configured: resendApiKeyPresent && inviteFromPresent && serviceRoleKeyPresent && supabaseUrlPresent,
-      resendApiKeyPresent,
-      inviteFromPresent,
-      fromDomain: data.monitoringAndEmail?.fromDomain ?? null,
-      fromDomainIsPlaceholder: Boolean(data.monitoringAndEmail?.fromDomainIsPlaceholder),
-      serviceRoleKeyPresent,
-      supabaseUrlPresent,
-      lmsPublicUrl: data.monitoringAndEmail?.lmsPublicUrl ?? null,
-    }
-  } catch {
-    return null
   }
+  return null
 }
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function getValidAccessToken(forceRefresh = false): Promise<string | null> {
+  if (!forceRefresh) {
+    const { data } = await supabase.auth.getSession()
+    const session = data.session
+    if (session?.access_token) {
+      const expiresAtSec = session.expires_at ?? 0
+      const nowSec = Math.floor(Date.now() / 1000)
+      if (!expiresAtSec || expiresAtSec - nowSec > 60) {
+        return session.access_token
+      }
+    }
+  }
+
+  const { data: refreshed } = await supabase.auth.refreshSession()
+  return refreshed.session?.access_token ?? null
 }
 
 async function postAdminEndpoint<T>(
@@ -83,13 +104,13 @@ async function postAdminEndpoint<T>(
   payload: unknown,
   fallbackNetworkError: string,
 ): Promise<{ status: number; body: T | null; networkError?: string }> {
-  const { data } = await supabase.auth.getSession()
-  const token = data.session?.access_token
+  let token = await getValidAccessToken(false)
   if (!token) {
     return { status: 401, body: null, networkError: 'Your session expired. Please sign in again.' }
   }
 
   let lastReason = ''
+  let retriedAuth = false
 
   for (const endpoint of endpoints) {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS_PER_ENDPOINT; attempt++) {
@@ -123,6 +144,14 @@ async function postAdminEndpoint<T>(
         }
 
         const body = (await res.json()) as T
+        if (res.status === 401 && !retriedAuth) {
+          retriedAuth = true
+          const freshToken = await getValidAccessToken(true)
+          if (freshToken) {
+            token = freshToken
+            continue
+          }
+        }
         if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < MAX_ATTEMPTS_PER_ENDPOINT) {
           lastReason = `HTTP ${res.status}`
           console.warn(

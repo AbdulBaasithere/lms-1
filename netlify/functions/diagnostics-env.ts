@@ -4,7 +4,7 @@
 
 import { GoogleGenAI } from '@google/genai'
 import { isPlaceholderGeminiKey, resolveGeminiModel } from '../../src/lib/quizGenHelpers'
-import { extractEmailDomain, isPlaceholderSenderDomain } from '../../src/lib/resendBatch'
+import { extractEmailDomain, isPlaceholderSecretValue, isPlaceholderSenderDomain } from '../../src/lib/resendBatch'
 
 function sanitizeModelForLog(raw: string | undefined): string | null {
   const trimmed = (raw ?? '').trim()
@@ -54,8 +54,11 @@ export default async (req: Request) => {
   const resolvedModel = resolveGeminiModel(process.env.GEMINI_MODEL)
 
   const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
-  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  const rawServiceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  const serviceRoleKey = rawServiceRoleKey && !isPlaceholderSecretValue(rawServiceRoleKey) ? rawServiceRoleKey : ''
   const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim()
+  const rawResendKey = (process.env.RESEND_API_KEY || '').trim()
+  const resendApiKeyPresent = Boolean(rawResendKey && !isPlaceholderSecretValue(rawResendKey))
 
   const configuredFrom = (process.env.LMS_FROM_EMAIL || process.env.DIGEST_FROM || '').trim()
   const fromDomain = configuredFrom ? extractEmailDomain(configuredFrom) : null
@@ -160,7 +163,7 @@ export default async (req: Request) => {
     monitoringAndEmail: {
       inviteProvider: 'resend',
       emailProvider: (process.env.EMAIL_PROVIDER || '').trim() || 'resend',
-      resendApiKeyPresent: Boolean((process.env.RESEND_API_KEY || '').trim()),
+      resendApiKeyPresent,
       inviteFromPresent: Boolean(configuredFrom),
       fromDomain,
       fromDomainIsPlaceholder: configuredFrom ? isPlaceholderSenderDomain(configuredFrom) : false,

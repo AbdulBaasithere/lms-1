@@ -146,10 +146,9 @@ function isOverdue(e: Profile) {
 const missingInviteSecrets = computed(() => {
   if (!inviteStatus.value || inviteStatus.value.configured) return []
   const missing: string[] = []
-  if (!inviteStatus.value.resendApiKeyPresent) missing.push('RESEND_API_KEY')
-  if (!inviteStatus.value.inviteFromPresent) missing.push('LMS_FROM_EMAIL')
-  if (!inviteStatus.value.serviceRoleKeyPresent) missing.push('SUPABASE_SERVICE_ROLE_KEY')
   if (!inviteStatus.value.supabaseUrlPresent) missing.push('SUPABASE_URL')
+  if (!inviteStatus.value.serviceRoleKeyPresent) missing.push('SUPABASE_SERVICE_ROLE_KEY')
+  if (!inviteStatus.value.resendApiKeyPresent) missing.push('RESEND_API_KEY')
   return missing
 })
 
@@ -299,8 +298,8 @@ async function retryFailedImport() {
         style="margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--danger); background: var(--danger-soft); font-size: 12.5px; color: var(--danger)"
       >
         Resend bulk invite setup incomplete — missing server secret(s):
-        <strong>{{ missingInviteSecrets.join(', ') }}</strong>. Add them in your server environment secrets and restart
-        before sending invitations.
+        <strong>{{ missingInviteSecrets.join(', ') }}</strong>. Add them in your hosting environment variables
+        (Netlify, Vercel, or AI Studio <strong>Settings → Secrets</strong>) and redeploy before sending invitations.
       </div>
       <div
         v-else-if="inviteStatus?.fromDomainIsPlaceholder"

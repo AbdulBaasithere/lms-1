@@ -1,10 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import type { ServerResponse } from 'node:http'
+import adminInviteVercelHandler from '../api/admin-invite-employees'
+import { type NodeIncomingRequest } from '../api/_nodeAdapter'
 import { parseEmployeeCsv, parseEmployeeCsvDetailed, SAMPLE_EMPLOYEE_CSV } from '../src/lib/csv'
 import {
   buildInviteEmailPayload,
   chunkBatchItems,
   extractEmailDomain,
+  inspectInviteServerConfig,
+  isPlaceholderSecretValue,
   isPlaceholderSenderDomain,
   isResendDomainUnverifiedError,
   isResendTestingModeError,
@@ -13,6 +19,27 @@ import {
   rewriteSenderWithVerifiedDomain,
   sanitizeHttpUrl,
 } from '../src/lib/resendBatch'
+
+function createMockNodeReqRes(opts: { method: string; url: string; body?: unknown; headers?: Record<string, string> }) {
+  const req = Readable.from([]) as unknown as NodeIncomingRequest
+  req.method = opts.method
+  req.url = opts.url
+  req.headers = { host: 'example.vercel.app', ...opts.headers }
+  if (opts.body !== undefined) req.body = opts.body
+
+  let out = ''
+  const res = {
+    statusCode: 200,
+    setHeader() {},
+    end(chunk?: unknown) {
+      if (chunk !== undefined && chunk !== null) {
+        out += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
+      }
+    },
+  } as unknown as ServerResponse
+
+  return { req, res, json: () => JSON.parse(out), status: () => res.statusCode }
+}
 
 test('parseEmployeeCsvDetailed parses standard Name, Email, Department CSV with BOM and quotes', () => {
   const csv = [
@@ -126,3 +153,77 @@ test('chunkBatchItems and parseResendBatchResponse handle Resend 100-item batch 
   const mismatch = parseResendBatchResponse(JSON.stringify({ data: [{ id: 'id-1' }] }), 2)
   assert.equal(mismatch.ok, false)
 })
+
+test('inspectInviteServerConfig identifies exact missing or placeholder invite env vars', () => {
+  assert.equal(isPlaceholderSecretValue('your-service-role-key'), true)
+  assert.equal(isPlaceholderSecretValue('placeholder'), true)
+  assert.equal(isPlaceholderSecretValue('re_live_1234567890'), false)
+
+  const missingKey = inspectInviteServerConfig({
+    VITE_SUPABASE_URL: 'https://proj.supabase.co',
+    RESEND_API_KEY: 're_live_123',
+  })
+  assert.equal(missingKey.ok, false)
+  assert.deepEqual(missingKey.missingSupabase, ['SUPABASE_SERVICE_ROLE_KEY'])
+  assert.match(missingKey.errorMessage || '', /SUPABASE_SERVICE_ROLE_KEY/)
+
+  const configured = inspectInviteServerConfig({
+    VITE_SUPABASE_URL: 'https://proj.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.valid',
+    RESEND_API_KEY: 're_live_123',
+  })
+  assert.equal(configured.ok, true)
+  assert.equal(configured.errorMessage, null)
+})
+
+test('admin-invite-employees endpoint names missing secrets and accepts optional LMS_FROM_EMAIL', async () => {
+  const prevUrl = process.env.SUPABASE_URL
+  const prevViteUrl = process.env.VITE_SUPABASE_URL
+  const prevRole = process.env.SUPABASE_SERVICE_ROLE_KEY
+  const prevResend = process.env.RESEND_API_KEY
+  const prevFrom = process.env.LMS_FROM_EMAIL
+  const prevDigestFrom = process.env.DIGEST_FROM
+
+  try {
+    delete process.env.SUPABASE_URL
+    process.env.VITE_SUPABASE_URL = 'https://proj.supabase.co'
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY
+    process.env.RESEND_API_KEY = 're_live_test_key'
+
+    const missingMock = createMockNodeReqRes({
+      method: 'POST',
+      url: '/api/admin-invite-employees',
+      body: { rows: [{ email: 'user@company.com', full_name: 'Test User' }] },
+    })
+    await adminInviteVercelHandler(missingMock.req, missingMock.res)
+    assert.equal(missingMock.status(), 500)
+    assert.match(missingMock.json().error, /SUPABASE_SERVICE_ROLE_KEY/)
+
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.valid'
+    delete process.env.LMS_FROM_EMAIL
+    delete process.env.DIGEST_FROM
+
+    const noTokenMock = createMockNodeReqRes({
+      method: 'POST',
+      url: '/api/admin-invite-employees',
+      body: { rows: [{ email: 'user@company.com', full_name: 'Test User' }] },
+    })
+    await adminInviteVercelHandler(noTokenMock.req, noTokenMock.res)
+    assert.equal(noTokenMock.status(), 401)
+    assert.equal(noTokenMock.json().error, 'Missing auth token')
+  } finally {
+    if (prevUrl === undefined) delete process.env.SUPABASE_URL
+    else process.env.SUPABASE_URL = prevUrl
+    if (prevViteUrl === undefined) delete process.env.VITE_SUPABASE_URL
+    else process.env.VITE_SUPABASE_URL = prevViteUrl
+    if (prevRole === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = prevRole
+    if (prevResend === undefined) delete process.env.RESEND_API_KEY
+    else process.env.RESEND_API_KEY = prevResend
+    if (prevFrom === undefined) delete process.env.LMS_FROM_EMAIL
+    else process.env.LMS_FROM_EMAIL = prevFrom
+    if (prevDigestFrom === undefined) delete process.env.DIGEST_FROM
+    else process.env.DIGEST_FROM = prevDigestFrom
+  }
+})
+

@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   buildInviteEmailPayload,
   extractEmailDomain,
+  isPlaceholderSecretValue,
   isPlaceholderSenderDomain,
   isResendDomainUnverifiedError,
   isResendTestingModeError,
@@ -41,16 +42,19 @@ export function resolvePublicRedirectUrl(req: Request): string | undefined {
 }
 
 export function getResendInviteConfig(): { apiKey: string; from: string; organizationName: string } | { error: string } {
-  const apiKey = (process.env.RESEND_API_KEY || '').trim()
-  const from = (process.env.LMS_FROM_EMAIL || process.env.DIGEST_FROM || '').trim()
+  const rawApiKey = (process.env.RESEND_API_KEY || '').trim()
+  const apiKey = rawApiKey && !isPlaceholderSecretValue(rawApiKey) ? rawApiKey : ''
+  const configuredFrom = (process.env.LMS_FROM_EMAIL || process.env.DIGEST_FROM || '').trim()
   const organizationName = (process.env.ORGANIZATION_NAME || 'Captain LMS').trim() || 'Captain LMS'
 
   if (!apiKey) {
-    return { error: 'Resend is not configured on the server (missing RESEND_API_KEY).' }
+    return {
+      error: rawApiKey
+        ? 'RESEND_API_KEY appears to be a placeholder. Replace it with your real Resend API key and redeploy.'
+        : 'Resend is not configured on the server — missing RESEND_API_KEY.',
+    }
   }
-  if (!from) {
-    return { error: 'Resend sender address is not configured on the server (missing LMS_FROM_EMAIL or DIGEST_FROM).' }
-  }
+  const from = configuredFrom || `${organizationName} <noreply@yourcompany.com>`
   return { apiKey, from, organizationName }
 }
 

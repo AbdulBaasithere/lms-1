@@ -12,6 +12,7 @@ import {
   sendBatchResendEmails,
   type ResendEmailObject,
 } from './_shared/resend-invite'
+import { inspectInviteServerConfig } from '../../src/lib/resendBatch'
 
 interface InviteRow {
   full_name?: string
@@ -29,32 +30,36 @@ function json(body: unknown, status = 200) {
 export default async (req: Request) => {
   if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
 
-  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
-  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
-  if (!supabaseUrl || !serviceRoleKey) {
-    return json({ error: 'Server is not configured for invites yet.' }, 500)
-  }
+  try {
+    const configCheck = inspectInviteServerConfig(process.env)
+    if (configCheck.missingSupabase.length > 0) {
+      return json({ error: configCheck.errorMessage, missing: configCheck.missingSupabase }, 500)
+    }
 
-  const resendConfig = getResendInviteConfig()
-  if ('error' in resendConfig) {
-    return json({ error: resendConfig.error }, 500)
-  }
+    const resendConfig = getResendInviteConfig()
+    if ('error' in resendConfig) {
+      return json({ error: resendConfig.error, missing: configCheck.missingResend }, 500)
+    }
 
-  const authHeader = req.headers.get('authorization') ?? ''
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim()
-  if (!token) return json({ error: 'Missing auth token' }, 401)
+    const authHeader = req.headers.get('authorization') ?? ''
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim()
+    if (!token) return json({ error: 'Missing auth token' }, 401)
 
-  const admin = createClient(supabaseUrl, serviceRoleKey)
+    const admin = createClient(configCheck.supabaseUrl, configCheck.serviceRoleKey)
 
-  const { data: userData, error: userError } = await admin.auth.getUser(token)
-  if (userError || !userData.user) {
-    return json({ error: 'Invalid session' }, 401)
-  }
+    const { data: userData, error: userError } = await admin.auth.getUser(token)
+    if (userError || !userData.user) {
+      return json({ error: 'Invalid session' }, 401)
+    }
 
-  const { data: callerProfile } = await admin.from('profiles').select('role').eq('id', userData.user.id).single()
-  if (callerProfile?.role !== 'admin') {
-    return json({ error: 'Admins only' }, 403)
-  }
+    const { data: callerProfile } = await admin
+      .from('profiles')
+      .select('role')
+      .eq('id', userData.user.id)
+      .maybeSingle()
+    if (callerProfile?.role !== 'admin') {
+      return json({ error: 'Admins only' }, 403)
+    }
 
   let rows: InviteRow[]
   try {
@@ -190,5 +195,9 @@ export default async (req: Request) => {
     }
   }
 
-  return json({ results, provider: 'resend', mode: deliveryMode }, 200)
+    return json({ results, provider: 'resend', mode: deliveryMode }, 200)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return json({ error: `Invite service failed unexpectedly: ${msg.slice(0, 180)}`, code: 'server_error' }, 500)
+  }
 }

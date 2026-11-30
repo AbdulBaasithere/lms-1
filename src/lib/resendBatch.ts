@@ -197,3 +197,63 @@ export function parseResendBatchResponse(
     return { ok: false, error: 'Resend batch API returned invalid JSON.' }
   }
 }
+
+const PLACEHOLDER_SECRET_PATTERN =
+  /placeholder|changeme|replace[_-]?me|insert[_-]?key|your[_-]?(?:api|service[_-]?role|resend)[_-]?key|my[_-]?(?:resend|supabase)[_-]?key/i
+
+export function isPlaceholderSecretValue(rawVal?: string): boolean {
+  const trimmed = (rawVal ?? '').trim()
+  if (!trimmed) return false
+  return PLACEHOLDER_SECRET_PATTERN.test(trimmed)
+}
+
+export function inspectInviteServerConfig(env: Record<string, string | undefined>): {
+  ok: boolean
+  supabaseUrl: string
+  serviceRoleKey: string
+  missingSupabase: string[]
+  missingResend: string[]
+  errorMessage: string | null
+} {
+  const supabaseUrl = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').trim()
+  const rawServiceRoleKey = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  const serviceRoleKey =
+    rawServiceRoleKey && !isPlaceholderSecretValue(rawServiceRoleKey) ? rawServiceRoleKey : ''
+
+  const missingSupabase: string[] = []
+  if (!supabaseUrl) missingSupabase.push('SUPABASE_URL (or VITE_SUPABASE_URL)')
+  if (!serviceRoleKey) {
+    missingSupabase.push(
+      rawServiceRoleKey
+        ? 'SUPABASE_SERVICE_ROLE_KEY (currently a placeholder)'
+        : 'SUPABASE_SERVICE_ROLE_KEY',
+    )
+  }
+
+  const rawResendKey = (env.RESEND_API_KEY || '').trim()
+  const resendKey = rawResendKey && !isPlaceholderSecretValue(rawResendKey) ? rawResendKey : ''
+  const missingResend: string[] = []
+  if (!resendKey) {
+    missingResend.push(
+      rawResendKey ? 'RESEND_API_KEY (currently a placeholder)' : 'RESEND_API_KEY',
+    )
+  }
+
+  const allMissing = [...missingSupabase, ...missingResend]
+  const errorMessage =
+    missingSupabase.length > 0
+      ? `Server is not configured for invites yet — missing ${missingSupabase.join(' and ')}. Add ${missingSupabase.length > 1 ? 'these variables' : 'this variable'} in your hosting environment settings (Netlify, Vercel, or AI Studio Secrets) and redeploy.`
+      : missingResend.length > 0
+        ? `Resend is not configured on the server — missing ${missingResend.join(' and ')}. Add it in your hosting environment settings and redeploy.`
+        : null
+
+  return {
+    ok: allMissing.length === 0,
+    supabaseUrl,
+    serviceRoleKey,
+    missingSupabase,
+    missingResend,
+    errorMessage,
+  }
+}
+

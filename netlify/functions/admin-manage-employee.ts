@@ -14,6 +14,7 @@ import {
   getResendInviteConfig,
   resolvePublicRedirectUrl,
 } from './_shared/resend-invite'
+import { inspectInviteServerConfig } from '../../src/lib/resendBatch'
 
 type Action = 'create' | 'update' | 'deactivate' | 'reactivate' | 'delete' | 'get'
 const ROLES = ['employee', 'hr', 'manager', 'admin']
@@ -46,19 +47,27 @@ async function otherActiveAdmins(db: SupabaseClient, excludeId: string): Promise
 export default async (req: Request) => {
   if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
 
-  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
-  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
-  if (!supabaseUrl || !serviceRoleKey) return json({ error: 'Server is not configured yet.' }, 500)
+  try {
+    const configCheck = inspectInviteServerConfig(process.env)
+    if (configCheck.missingSupabase.length > 0) {
+      return json(
+        {
+          error: `Server is not configured for admin employee operations yet — missing ${configCheck.missingSupabase.join(' and ')}. Add ${configCheck.missingSupabase.length > 1 ? 'these variables' : 'this variable'} in your hosting environment settings and redeploy.`,
+          missing: configCheck.missingSupabase,
+        },
+        500,
+      )
+    }
 
-  const token = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '')
-  if (!token) return json({ error: 'Missing auth token' }, 401)
+    const token = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '').trim()
+    if (!token) return json({ error: 'Missing auth token' }, 401)
 
-  const db = createClient(supabaseUrl, serviceRoleKey)
-  const { data: userData, error: userError } = await db.auth.getUser(token)
-  if (userError || !userData.user) return json({ error: 'Invalid session' }, 401)
-  const callerId = userData.user.id
-  const { data: caller } = await db.from('profiles').select('role').eq('id', callerId).single()
-  if (caller?.role !== 'admin') return json({ error: 'Admins only' }, 403)
+    const db = createClient(configCheck.supabaseUrl, configCheck.serviceRoleKey)
+    const { data: userData, error: userError } = await db.auth.getUser(token)
+    if (userError || !userData.user) return json({ error: 'Invalid session' }, 401)
+    const callerId = userData.user.id
+    const { data: caller } = await db.from('profiles').select('role').eq('id', callerId).maybeSingle()
+    if (caller?.role !== 'admin') return json({ error: 'Admins only' }, 403)
 
   let body: Body
   try {
@@ -157,5 +166,9 @@ export default async (req: Request) => {
     return json({ ok: true })
   }
 
-  return json({ error: 'Unknown action' }, 400)
+    return json({ error: 'Unknown action' }, 400)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return json({ error: `Employee service failed unexpectedly: ${msg.slice(0, 180)}`, code: 'server_error' }, 500)
+  }
 }

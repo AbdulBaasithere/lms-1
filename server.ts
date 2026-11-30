@@ -19,6 +19,8 @@ import {
 import {
   buildInviteEmailPayload,
   extractEmailDomain,
+  inspectInviteServerConfig,
+  isPlaceholderSecretValue,
   isPlaceholderSenderDomain,
   isResendDomainUnverifiedError,
   isResendTestingModeError,
@@ -601,8 +603,12 @@ function buildEnvDiagnostics(isProd: boolean, port: number) {
   const resolvedModel = resolveGeminiModel(process.env.GEMINI_MODEL)
 
   const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
-  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  const rawServiceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  const serviceRoleKey =
+    rawServiceRoleKey && !isPlaceholderSecretValue(rawServiceRoleKey) ? rawServiceRoleKey : ''
   const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim()
+  const rawResendKey = (process.env.RESEND_API_KEY || '').trim()
+  const resendApiKeyPresent = Boolean(rawResendKey && !isPlaceholderSecretValue(rawResendKey))
 
   const geminiConfigured = candidates.length > 0
   const supabaseConfigured = Boolean(supabaseUrl && (serviceRoleKey || anonKey))
@@ -650,10 +656,8 @@ function buildEnvDiagnostics(isProd: boolean, port: number) {
     },
     monitoringAndEmail: {
       emailProvider: (process.env.EMAIL_PROVIDER || '').trim() || null,
-      inviteProvider: (process.env.RESEND_API_KEY || '').trim() && ((process.env.LMS_FROM_EMAIL || '').trim() || (process.env.DIGEST_FROM || '').trim())
-        ? 'resend'
-        : 'unconfigured',
-      resendApiKeyPresent: Boolean((process.env.RESEND_API_KEY || '').trim()),
+      inviteProvider: resendApiKeyPresent ? 'resend' : 'unconfigured',
+      resendApiKeyPresent,
       digestFromPresent: Boolean((process.env.DIGEST_FROM || '').trim()),
       lmsFromEmailPresent: Boolean((process.env.LMS_FROM_EMAIL || '').trim()),
       inviteFromPresent: Boolean((process.env.LMS_FROM_EMAIL || '').trim() || (process.env.DIGEST_FROM || '').trim()),
@@ -762,10 +766,12 @@ function logEnvironmentDiagnostics(
 }
 
 async function verifyAdminCaller(req: Request, res: Response) {
-  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
-  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
-  if (!supabaseUrl || !serviceRoleKey) {
-    res.status(500).json({ error: 'Server is not configured for admin employee operations yet (missing SUPABASE_SERVICE_ROLE_KEY).' })
+  const configCheck = inspectInviteServerConfig(process.env)
+  if (configCheck.missingSupabase.length > 0) {
+    res.status(500).json({
+      error: `Server is not configured for admin employee operations yet — missing ${configCheck.missingSupabase.join(' and ')}. Add ${configCheck.missingSupabase.length > 1 ? 'these variables' : 'this variable'} in your hosting environment settings and redeploy.`,
+      missing: configCheck.missingSupabase,
+    })
     return null
   }
 
@@ -775,7 +781,7 @@ async function verifyAdminCaller(req: Request, res: Response) {
     return null
   }
 
-  const admin = createClient(supabaseUrl, serviceRoleKey)
+  const admin = createClient(configCheck.supabaseUrl, configCheck.serviceRoleKey)
   const { data: userData, error: userError } = await admin.auth.getUser(token)
   if (userError || !userData.user) {
     res.status(401).json({ error: 'Invalid session' })
@@ -900,16 +906,19 @@ function formatFriendlyResendError(status: number, parsedMessage: string, config
 }
 
 function getResendInviteConfig(): { apiKey: string; from: string; organizationName: string } | { error: string } {
-  const apiKey = (process.env.RESEND_API_KEY || '').trim()
-  const from = (process.env.LMS_FROM_EMAIL || process.env.DIGEST_FROM || '').trim()
+  const rawApiKey = (process.env.RESEND_API_KEY || '').trim()
+  const apiKey = rawApiKey && !isPlaceholderSecretValue(rawApiKey) ? rawApiKey : ''
+  const configuredFrom = (process.env.LMS_FROM_EMAIL || process.env.DIGEST_FROM || '').trim()
   const organizationName = (process.env.ORGANIZATION_NAME || 'Captain LMS').trim() || 'Captain LMS'
 
   if (!apiKey) {
-    return { error: 'Resend is not configured on the server (missing RESEND_API_KEY).' }
+    return {
+      error: rawApiKey
+        ? 'RESEND_API_KEY appears to be a placeholder. Replace it with your real Resend API key and redeploy.'
+        : 'Resend is not configured on the server — missing RESEND_API_KEY.',
+    }
   }
-  if (!from) {
-    return { error: 'Resend sender address is not configured on the server (missing LMS_FROM_EMAIL or DIGEST_FROM).' }
-  }
+  const from = configuredFrom || `${organizationName} <noreply@yourcompany.com>`
   return { apiKey, from, organizationName }
 }
 
@@ -2224,16 +2233,19 @@ async function startServer() {
   const isProd = !isDev && (process.env.NODE_ENV === 'production' || process.argv.includes('--prod') || fs.existsSync(distIndexPath))
   const port = Number(process.env.PORT) || 3000
 
-  app.get('/api/diagnostics/env', async (req: Request, res: Response) => {
+  const sendEnvDiagnostics = async (req: Request, res: Response) => {
     const diagnostics = buildEnvDiagnostics(isProd, port)
     const shouldVerify = req.query.verify === 'true' || req.query.verify === '1' || req.query.probe === 'gemini'
     const liveVerify = shouldVerify ? await probeGeminiCandidates(diagnostics.gemini.resolvedModel) : undefined
-    logEnvironmentDiagnostics('http:GET /api/diagnostics/env', diagnostics, liveVerify)
+    logEnvironmentDiagnostics(`http:GET ${req.path}`, diagnostics, liveVerify)
     res.json({
       ...diagnostics,
       ...(liveVerify ? { liveVerify } : {}),
     })
-  })
+  }
+  app.get('/api/diagnostics/env', sendEnvDiagnostics)
+  app.get('/api/diagnostics-env', sendEnvDiagnostics)
+  app.get('/.netlify/functions/diagnostics-env', sendEnvDiagnostics)
 
   app.get('/api/organization-leaderboard', (req: Request, res: Response) => {
     void handleOrganizationLeaderboard(req, res)
