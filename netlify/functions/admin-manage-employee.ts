@@ -13,8 +13,8 @@ import {
   createAndSendInviteViaResend,
   getResendInviteConfig,
   resolvePublicRedirectUrl,
-} from './_shared/resend-invite'
-import { inspectInviteServerConfig } from '../../src/lib/resendBatch'
+} from './_shared/resend-invite.js'
+import { inspectInviteServerConfig } from '../../src/lib/resendBatch.js'
 
 type Action = 'create' | 'update' | 'deactivate' | 'reactivate' | 'delete' | 'get'
 const ROLES = ['employee', 'hr', 'manager', 'admin']

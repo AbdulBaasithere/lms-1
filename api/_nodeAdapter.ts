@@ -3,28 +3,27 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 export type WebRequestHandler = (req: Request) => Promise<Response>
 export type NodeIncomingRequest = IncomingMessage & { body?: unknown }
 
-function toStrictUint8Array(buf: Buffer): Uint8Array<ArrayBuffer> {
+function toArrayBuffer(buf: Buffer): ArrayBuffer {
   const ab = new ArrayBuffer(buf.byteLength)
-  const view = new Uint8Array(ab)
-  view.set(buf)
-  return view
+  new Uint8Array(ab).set(buf)
+  return ab
 }
 
 async function readNodeRequestBody(
   req: NodeIncomingRequest,
-): Promise<{ body?: Uint8Array<ArrayBuffer>; defaultContentType?: string }> {
+): Promise<{ body?: ArrayBuffer; defaultContentType?: string }> {
   const method = (req.method || 'GET').toUpperCase()
   if (method === 'GET' || method === 'HEAD') return {}
 
   if (req.body !== undefined) {
     if (Buffer.isBuffer(req.body)) {
-      return { body: toStrictUint8Array(req.body) }
+      return { body: toArrayBuffer(req.body) }
     }
     if (typeof req.body === 'string') {
-      return { body: toStrictUint8Array(Buffer.from(req.body, 'utf8')) }
+      return { body: toArrayBuffer(Buffer.from(req.body, 'utf8')) }
     }
     return {
-      body: toStrictUint8Array(Buffer.from(JSON.stringify(req.body), 'utf8')),
+      body: toArrayBuffer(Buffer.from(JSON.stringify(req.body), 'utf8')),
       defaultContentType: 'application/json',
     }
   }
@@ -34,7 +33,7 @@ async function readNodeRequestBody(
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
   }
   if (chunks.length === 0) return {}
-  return { body: toStrictUint8Array(Buffer.concat(chunks)) }
+  return { body: toArrayBuffer(Buffer.concat(chunks)) }
 }
 
 function buildRequestUrl(req: IncomingMessage): string {
@@ -86,6 +85,7 @@ export async function runWebHandlerOnNode(
     res.end(payload)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
+    console.error('[api-adapter] unhandled error:', message)
     res.statusCode = 500
     res.setHeader('content-type', 'application/json')
     res.end(JSON.stringify({ error: `Serverless endpoint error: ${message.slice(0, 180)}`, code: 'server_error' }))

@@ -3,8 +3,8 @@
 // and returns a JSON report. Pass ?verify=true to perform a live @google/genai check.
 
 import { GoogleGenAI } from '@google/genai'
-import { isPlaceholderGeminiKey, resolveGeminiModel } from '../../src/lib/quizGenHelpers'
-import { extractEmailDomain, isPlaceholderSecretValue, isPlaceholderSenderDomain } from '../../src/lib/resendBatch'
+import { isPlaceholderGeminiKey, resolveGeminiModel } from '../../src/lib/quizGenHelpers.js'
+import { extractEmailDomain, isPlaceholderSecretValue, isPlaceholderSenderDomain } from '../../src/lib/resendBatch.js'
 
 function sanitizeModelForLog(raw: string | undefined): string | null {
   const trimmed = (raw ?? '').trim()

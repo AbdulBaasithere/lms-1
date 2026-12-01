@@ -18,7 +18,7 @@
 
 import type { Config } from '@netlify/functions'
 import { createClient } from '@supabase/supabase-js'
-import { computeDeptSummaries, renderSummaryHtml } from './_shared/digest'
+import { computeDeptSummaries, renderSummaryHtml } from './_shared/digest.js'
 
 export default async () => {
   const supabaseUrl = process.env.SUPABASE_URL

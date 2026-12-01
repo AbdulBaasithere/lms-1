@@ -22,7 +22,7 @@ import {
   parseQuizJson,
   supportsThinkingLevel,
   validateGeneratedQuestions,
-} from '../../src/lib/quizGenHelpers'
+} from '../../src/lib/quizGenHelpers.js'
 
 const SYSTEM_PROMPT = `You are an expert instructional designer who writes high-quality multiple-choice quiz questions for an online learning platform.
 

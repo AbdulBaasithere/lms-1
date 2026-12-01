@@ -11,8 +11,8 @@ import {
   resolveResendSender,
   sendBatchResendEmails,
   type ResendEmailObject,
-} from './_shared/resend-invite'
-import { inspectInviteServerConfig } from '../../src/lib/resendBatch'
+} from './_shared/resend-invite.js'
+import { inspectInviteServerConfig } from '../../src/lib/resendBatch.js'
 
 interface InviteRow {
   full_name?: string

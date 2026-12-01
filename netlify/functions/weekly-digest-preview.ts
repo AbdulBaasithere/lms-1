@@ -4,7 +4,7 @@
 // needing Resend configured yet.
 
 import { createClient } from '@supabase/supabase-js'
-import { computeDeptSummaries } from './_shared/digest'
+import { computeDeptSummaries } from './_shared/digest.js'
 
 export default async (req: Request) => {
   const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim()
