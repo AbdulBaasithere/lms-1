@@ -257,12 +257,12 @@ async function submit() {
 }
 
 h1 {
-  font-family: 'Syne', 'Plus Jakarta Sans', sans-serif;
+  font-family: var(--font-heading);
   font-size: 2.25rem;
   font-weight: 800;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.015em;
   margin-bottom: 8px;
-  line-height: 1;
+  line-height: 1.08;
   color: var(--ink);
 }
 

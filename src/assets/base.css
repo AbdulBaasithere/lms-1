@@ -26,6 +26,14 @@
   --ambient-glow:
     radial-gradient(circle at 10% 10%, rgba(221, 51, 51, 0.06) 0%, transparent 42%),
     radial-gradient(circle at 90% 90%, rgba(217, 119, 6, 0.04) 0%, transparent 42%);
+  --font-heading:
+    'Rockwell Extra Bold',
+    'Rockwell-ExtraBold',
+    'Rockwell Nova Extra Bold',
+    'Rockwell',
+    'Rokkitt',
+    Georgia,
+    serif;
   color-scheme: light;
 }
 
@@ -115,16 +123,14 @@ body {
 
 h1,
 h2,
-h3 {
-  font-family:
-    'Syne',
-    'Plus Jakarta Sans',
-    ui-sans-serif,
-    system-ui,
-    sans-serif;
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--font-heading);
   font-weight: 800;
   text-wrap: balance;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.01em;
 }
 
 a {

@@ -5,8 +5,10 @@ import {
   MAX_TUTORIAL_THUMBNAIL_BYTES,
   MAX_TUTORIAL_VIDEO_BYTES,
   TUTORIAL_BUCKET,
+  buildSupabaseAttachmentUrl,
   inferThumbnailExtension,
   isTutorialVisibleToDepartment,
+  resolveTutorialDownloadInfo,
   slugifyCategoryName,
 } from './tutorialHelpers'
 import type {
@@ -392,6 +394,54 @@ export async function uploadTutorialThumbnail(
 
   const path = `thumbnails/${Date.now()}-${sanitizeFilename(file.name)}`
   return uploadToTutorialBucket(path, file)
+}
+
+function triggerAnchorDownload(href: string, filename: string, newTab = false): void {
+  const link = document.createElement('a')
+  link.href = href
+  link.download = filename
+  link.style.display = 'none'
+  if (newTab) {
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+  }
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+}
+
+export async function downloadTutorialVideo(
+  tutorial: Pick<Tutorial, 'title' | 'video_source' | 'video_url'>,
+): Promise<{ ok: boolean; filename: string | null; error: string | null }> {
+  const info = resolveTutorialDownloadInfo(tutorial)
+  if (!info.downloadable || !info.url) {
+    return {
+      ok: false,
+      filename: null,
+      error: info.reason ?? 'This tutorial video cannot be downloaded.',
+    }
+  }
+
+  try {
+    const response = await fetch(info.url, { mode: 'cors' })
+    if (!response.ok) {
+      return {
+        ok: false,
+        filename: null,
+        error: `Could not download video (HTTP ${response.status}).`,
+      }
+    }
+    const blob = await response.blob()
+    const blobUrl = URL.createObjectURL(blob)
+    triggerAnchorDownload(blobUrl, info.filename)
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 2000)
+    return { ok: true, filename: info.filename, error: null }
+  } catch {
+    // Fallback for cross-origin hosts that disallow CORS fetch on direct media streams
+    const fallbackUrl = buildSupabaseAttachmentUrl(info.url, info.filename)
+    triggerAnchorDownload(fallbackUrl, info.filename, true)
+    return { ok: true, filename: info.filename, error: null }
+  }
 }
 
 export async function recordTutorialView(tutorialId: number): Promise<void> {

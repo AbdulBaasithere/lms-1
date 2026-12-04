@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  buildSupabaseAttachmentUrl,
+  buildTutorialVideoFilename,
   computeTutorialAnalytics,
   detectExternalVideoKind,
   enrichTutorials,
@@ -8,6 +10,7 @@ import {
   formatTutorialDuration,
   isTutorialVisibleToDepartment,
   parseInstructionBlocks,
+  resolveTutorialDownloadInfo,
   resolveTutorialThumbnail,
   sanitizeExternalUrl,
   slugifyCategoryName,
@@ -205,4 +208,68 @@ test('formatTutorialDuration and slugifyCategoryName format cleanly', () => {
   assert.equal(formatTutorialDuration(185), '3:05')
   assert.equal(formatTutorialDuration(3661), '1:01:01')
   assert.equal(slugifyCategoryName('Workflows & SOPs!'), 'workflows-sops')
+})
+
+test('buildTutorialVideoFilename builds safe filenames preserving video extensions', () => {
+  assert.equal(
+    buildTutorialVideoFilename('Employee Dashboard & Navigation!', 'https://cdn.example.com/videos/1234-dash.webm'),
+    'employee-dashboard-navigation.webm',
+  )
+  assert.equal(
+    buildTutorialVideoFilename('Safety Walkthrough', 'https://cdn.example.com/storage/video.MOV?token=abc'),
+    'safety-walkthrough.mov',
+  )
+  assert.equal(
+    buildTutorialVideoFilename('   ', 'https://cdn.example.com/clip'),
+    'academy-tutorial.mp4',
+  )
+})
+
+test('buildSupabaseAttachmentUrl appends download filename only for Supabase Storage URLs', () => {
+  assert.equal(
+    buildSupabaseAttachmentUrl(
+      'https://xyz.supabase.co/storage/v1/object/public/tutorial-media/videos/1700-demo.mp4',
+      'demo-guide.mp4',
+    ),
+    'https://xyz.supabase.co/storage/v1/object/public/tutorial-media/videos/1700-demo.mp4?download=demo-guide.mp4',
+  )
+  assert.equal(
+    buildSupabaseAttachmentUrl('https://cdn.example.com/demo.mp4', 'demo-guide.mp4'),
+    'https://cdn.example.com/demo.mp4',
+  )
+})
+
+test('resolveTutorialDownloadInfo distinguishes downloadable uploaded/direct videos from embeds', () => {
+  const uploaded = resolveTutorialDownloadInfo({
+    title: 'Admin Overview Tour',
+    video_source: 'upload',
+    video_url: 'https://xyz.supabase.co/storage/v1/object/public/tutorial-media/videos/admin-tour.mp4',
+  })
+  assert.equal(uploaded.downloadable, true)
+  assert.equal(uploaded.filename, 'admin-overview-tour.mp4')
+  assert.equal(uploaded.reason, null)
+
+  const directExternal = resolveTutorialDownloadInfo({
+    title: 'Forklift Safety',
+    video_source: 'external',
+    video_url: 'https://media.example.com/safety/forklift.webm',
+  })
+  assert.equal(directExternal.downloadable, true)
+  assert.equal(directExternal.filename, 'forklift-safety.webm')
+
+  const youtube = resolveTutorialDownloadInfo({
+    title: 'YouTube Intro',
+    video_source: 'youtube',
+    video_url: 'https://youtu.be/dQw4w9WgXcQ',
+  })
+  assert.equal(youtube.downloadable, false)
+  assert.ok(youtube.reason)
+
+  const vimeo = resolveTutorialDownloadInfo({
+    title: 'Vimeo Intro',
+    video_source: 'external',
+    video_url: 'https://vimeo.com/123456789',
+  })
+  assert.equal(vimeo.downloadable, false)
+  assert.ok(vimeo.reason)
 })

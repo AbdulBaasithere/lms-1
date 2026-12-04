@@ -8,6 +8,7 @@ import { initialsOf, isActive } from '@/lib/employees'
 import {
   deleteTutorial,
   deleteTutorialCategory,
+  downloadTutorialVideo,
   loadAdminTutorials,
   saveTutorial,
   saveTutorialCategory,
@@ -22,6 +23,7 @@ import {
   formatTutorialStatusLabel,
   formatVideoSourceLabel,
   parseInstructionBlocks,
+  resolveTutorialDownloadInfo,
   resolveTutorialThumbnail,
   sanitizeExternalUrl,
   type TutorialAnalyticsRow,
@@ -85,6 +87,12 @@ const savingCategory = ref(false)
 
 // Analytics learner drilldown modal
 const inspectRow = ref<TutorialAnalyticsRow | null>(null)
+
+// Video download state
+const downloadingTutorialId = ref<number | null>(null)
+const modalDownloading = ref(false)
+const downloadFeedback = ref('')
+const downloadError = ref('')
 
 async function load() {
   loading.value = true
@@ -439,6 +447,49 @@ async function removeCategory(c: TutorialCategory) {
 function previewThumb(t: Tutorial): string | null {
   return resolveTutorialThumbnail(t)
 }
+
+const modalDownloadInfo = computed(() =>
+  resolveTutorialDownloadInfo({
+    title: formTitle.value.trim() || 'academy-tutorial',
+    video_source: formVideoMode.value === 'upload' ? 'upload' : 'external',
+    video_url: formVideoMode.value === 'upload' ? formUploadedVideoUrl.value : formExternalUrl.value,
+  }),
+)
+
+async function triggerRowDownload(t: Tutorial) {
+  if (downloadingTutorialId.value === t.id) return
+  downloadError.value = ''
+  downloadFeedback.value = ''
+  downloadingTutorialId.value = t.id
+  try {
+    const res = await downloadTutorialVideo(t)
+    if (!res.ok) {
+      downloadError.value = res.error ?? 'Could not download tutorial video.'
+      return
+    }
+    downloadFeedback.value = `Download started for "${res.filename}".`
+  } finally {
+    downloadingTutorialId.value = null
+  }
+}
+
+async function triggerModalDownload() {
+  if (modalDownloading.value) return
+  formError.value = ''
+  modalDownloading.value = true
+  try {
+    const res = await downloadTutorialVideo({
+      title: formTitle.value.trim() || 'academy-tutorial',
+      video_source: formVideoMode.value === 'upload' ? 'upload' : 'external',
+      video_url: formVideoMode.value === 'upload' ? formUploadedVideoUrl.value : formExternalUrl.value,
+    })
+    if (!res.ok) {
+      formError.value = res.error ?? 'Could not download tutorial video.'
+    }
+  } finally {
+    modalDownloading.value = false
+  }
+}
 </script>
 
 <template>
@@ -534,6 +585,23 @@ function previewThumb(t: Tutorial): string | null {
           </select>
         </div>
 
+        <div
+          v-if="downloadError || downloadFeedback"
+          class="download-banner"
+          :class="downloadError ? 'err' : 'ok'"
+          role="status"
+        >
+          <span>{{ downloadError || downloadFeedback }}</span>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            aria-label="Dismiss download message"
+            @click="downloadError = ''; downloadFeedback = ''"
+          >
+            ✕
+          </button>
+        </div>
+
         <div v-if="loading" class="sub" style="padding: 20px 0">Loading tutorials…</div>
         <div v-else-if="filteredTutorials.length === 0" class="sub" style="padding: 20px 0">
           No tutorials match yet. Click <b>+ New Tutorial</b> to create your first Academy guide.
@@ -593,8 +661,22 @@ function previewThumb(t: Tutorial): string | null {
                   <div><b>{{ analyticsByTutorialId.get(t.id)?.totalViews ?? t.view_count }}</b> views</div>
                   <div class="sub">{{ analyticsByTutorialId.get(t.id)?.completedCount ?? 0 }} completed</div>
                 </td>
-                <td style="text-align: right; white-space: nowrap">
-                  <div class="row" style="justify-content: flex-end; gap: 6px">
+                <td style="text-align: right">
+                  <div class="table-actions">
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      :disabled="!resolveTutorialDownloadInfo(t).downloadable || downloadingTutorialId === t.id"
+                      :aria-label="`Download video for ${t.title}`"
+                      :title="
+                        resolveTutorialDownloadInfo(t).downloadable
+                          ? `Download ${resolveTutorialDownloadInfo(t).filename}`
+                          : resolveTutorialDownloadInfo(t).reason ?? 'Only uploaded or direct video files can be downloaded'
+                      "
+                      @click="triggerRowDownload(t)"
+                    >
+                      {{ downloadingTutorialId === t.id ? 'Downloading…' : '⬇ Download' }}
+                    </button>
                     <button type="button" class="btn btn-ghost btn-sm" @click="openEditModal(t)">Edit</button>
                     <button type="button" class="btn btn-ghost btn-sm" @click="togglePublish(t)">
                       {{ t.is_published ? 'Unpublish' : 'Publish' }}
@@ -814,10 +896,22 @@ function previewThumb(t: Tutorial): string | null {
               </template>
               <template v-else-if="detectedUrlPreview.kind === 'vimeo'">Detected Vimeo embed</template>
               <template v-else-if="detectedUrlPreview.kind === 'loom'">Detected Loom embed</template>
-              <template v-else-if="detectedUrlPreview.kind === 'direct_video'">Detected direct MP4/WebM stream</template>
+              <template v-else-if="detectedUrlPreview.kind === 'direct_video'">
+                Detected direct MP4/WebM stream
+              </template>
               <template v-else-if="detectedUrlPreview.kind === 'external_link'">External video link</template>
               <template v-else>{{ detectedUrlPreview.error }}</template>
             </p>
+            <div v-if="modalDownloadInfo.downloadable" class="row wrap" style="gap: 8px; margin-top: 8px">
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm"
+                :disabled="modalDownloading"
+                @click="triggerModalDownload"
+              >
+                {{ modalDownloading ? 'Downloading…' : '⬇ Download Video' }}
+              </button>
+            </div>
           </div>
 
           <div v-else class="upload-box">
@@ -830,9 +924,23 @@ function previewThumb(t: Tutorial): string | null {
             <p class="hint">
               {{ uploadingVideo ? 'Uploading video & detecting duration…' : 'MP4, WebM, MOV, M4V, or OGG (max 50MB).' }}
             </p>
-            <p v-if="formUploadedVideoUrl" class="hint" style="color: var(--teal); font-weight: 700">
-              ✓ Video uploaded and linked
-            </p>
+            <div
+              v-if="formUploadedVideoUrl"
+              class="row wrap"
+              style="gap: 8px; margin-top: 8px; align-items: center"
+            >
+              <span class="hint" style="color: var(--teal); font-weight: 700; margin: 0">
+                ✓ Video uploaded and linked
+              </span>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm"
+                :disabled="modalDownloading"
+                @click="triggerModalDownload"
+              >
+                {{ modalDownloading ? 'Downloading…' : '⬇ Download Video' }}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1064,13 +1172,26 @@ function previewThumb(t: Tutorial): string | null {
 }
 .tut-sub-desc {
   font-size: 12px;
-  max-width: 200px;
+  max-width: 170px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.table-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.table-actions .btn-sm {
+  padding: 5px 9px;
+  font-size: 12px;
+  gap: 4px;
+  border-radius: 8px;
+}
 .mini-thumb {
-  width: 64px;
+  width: 56px;
   aspect-ratio: 16 / 9;
   border-radius: 7px;
   overflow: hidden;
@@ -1147,5 +1268,31 @@ function previewThumb(t: Tutorial): string | null {
   border-radius: 11px;
   background: var(--paper);
   min-height: 120px;
+}
+.download-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 11px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+}
+.download-banner.ok {
+  background: var(--teal-soft);
+  border-color: var(--teal);
+  color: var(--teal);
+}
+.download-banner.err {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 </style>

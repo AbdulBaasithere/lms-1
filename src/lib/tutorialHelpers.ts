@@ -351,3 +351,90 @@ export function formatVideoSourceLabel(source: TutorialVideoSource): string {
   if (source === 'youtube') return 'YouTube'
   return 'External Video'
 }
+
+export interface TutorialDownloadInfo {
+  downloadable: boolean
+  url: string | null
+  filename: string
+  reason: string | null
+}
+
+const DIRECT_VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|ogg)$/i
+
+export function buildTutorialVideoFilename(title: string, videoUrl: string): string {
+  const slug = slugifyCategoryName(title).slice(0, 80) || 'academy-tutorial'
+  const baseName = slug === 'category' && !title.trim().toLowerCase().includes('category')
+    ? 'academy-tutorial'
+    : slug
+  let ext = 'mp4'
+  try {
+    const parsed = new URL(videoUrl)
+    const match = parsed.pathname.match(DIRECT_VIDEO_EXT_RE)
+    if (match?.[1]) ext = match[1].toLowerCase()
+  } catch {
+    // Fallback to mp4 extension
+  }
+  return `${baseName}.${ext}`
+}
+
+export function buildSupabaseAttachmentUrl(url: string, filename: string): string {
+  const safeUrl = sanitizeExternalUrl(url)
+  if (!safeUrl) return url
+  try {
+    const parsed = new URL(safeUrl)
+    if (parsed.pathname.includes('/storage/v1/object/')) {
+      parsed.searchParams.set('download', filename)
+      return parsed.toString()
+    }
+    return safeUrl
+  } catch {
+    return safeUrl
+  }
+}
+
+export function resolveTutorialDownloadInfo(
+  tutorial: Pick<Tutorial, 'title' | 'video_source' | 'video_url'>,
+): TutorialDownloadInfo {
+  if (tutorial.video_source === 'upload') {
+    const safeUrl = sanitizeExternalUrl(tutorial.video_url)
+    if (!safeUrl) {
+      return {
+        downloadable: false,
+        url: null,
+        filename: '',
+        reason: 'No uploaded video file is attached to this tutorial.',
+      }
+    }
+    return {
+      downloadable: true,
+      url: safeUrl,
+      filename: buildTutorialVideoFilename(tutorial.title, safeUrl),
+      reason: null,
+    }
+  }
+
+  if (tutorial.video_source === 'external') {
+    const detected = detectExternalVideoKind(tutorial.video_url ?? '')
+    if (detected.kind === 'direct_video') {
+      return {
+        downloadable: true,
+        url: detected.mediaUrl,
+        filename: buildTutorialVideoFilename(tutorial.title, detected.mediaUrl),
+        reason: null,
+      }
+    }
+    return {
+      downloadable: false,
+      url: null,
+      filename: '',
+      reason: 'Direct file download is only available for uploaded videos or direct video URLs (.mp4, .webm, .mov, .m4v, .ogg).',
+    }
+  }
+
+  return {
+    downloadable: false,
+    url: null,
+    filename: '',
+    reason: 'YouTube videos cannot be directly downloaded as files.',
+  }
+}
