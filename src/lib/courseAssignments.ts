@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase'
 import { loadCourses, type CourseVM } from '@/lib/courses'
+import { selectAdminCatalogCourses, selectEmployeeTrackCourses } from '@/lib/courseFilters'
 import type { CourseEnrolment, Module, Profile } from '@/lib/database.types'
 
 export interface AssignCourseParams {
@@ -173,11 +174,7 @@ export async function loadEmployeeCoursesAndEnrolments(userId: string, departmen
   const allLoaded = await loadCourses(modules)
 
   // Keep courses that either belong to General/employee's department OR are explicitly assigned
-  const courses = allLoaded.filter((c) => {
-    if (c.lessons.length === 0) return false
-    if (c.dbId && enrolmentByCourseId.has(c.dbId)) return true
-    return c.category === 'General' || c.category === department || c.lessons.some((l) => l.department === 'General' || l.department === department)
-  })
+  const courses = selectEmployeeTrackCourses(allLoaded, department, new Set(assignedCourseIds))
 
   return {
     modules,
@@ -186,3 +183,43 @@ export async function loadEmployeeCoursesAndEnrolments(userId: string, departmen
     enrolmentByCourseId,
   }
 }
+
+/**
+ * Loads ALL published courses created in the Admin section (across all categories/departments,
+ * including newly created published courses that don't have lessons attached yet), along with
+ * the user's enrolments so assigned status/deadlines still show on catalog cards.
+ */
+export async function loadAllPublishedCoursesAndEnrolments(userId: string): Promise<{
+  modules: Module[]
+  courses: CourseVM[]
+  enrolments: CourseEnrolment[]
+  enrolmentByCourseId: Map<number, CourseEnrolment>
+}> {
+  const [{ data: enrolData }, { data: modData }] = await Promise.all([
+    supabase.from('course_enrolments').select('*').eq('user_id', userId),
+    supabase
+      .from('modules')
+      .select('*')
+      .eq('is_draft', false)
+      .eq('is_archived', false)
+      .order('id'),
+  ])
+
+  const enrolments = (enrolData ?? []) as CourseEnrolment[]
+  const enrolmentByCourseId = new Map<number, CourseEnrolment>()
+  for (const e of enrolments) {
+    enrolmentByCourseId.set(e.course_id, e)
+  }
+
+  const modules = (modData ?? []) as Module[]
+  const allLoaded = await loadCourses(modules)
+  const courses = selectAdminCatalogCourses(allLoaded)
+
+  return {
+    modules,
+    courses,
+    enrolments,
+    enrolmentByCourseId,
+  }
+}
+

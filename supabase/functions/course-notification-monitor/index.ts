@@ -163,8 +163,37 @@ async function resolveEmployeeEmail(
   return data.user?.email ?? null
 }
 
+function resolveMonitorBaseUrl(configured: string | null | undefined, origin?: string | null): string {
+  const fallback = 'https://lmscaptain.netlify.app'
+  const isBlocked = (raw: string) => {
+    try {
+      const host = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`).hostname.toLowerCase()
+      return (
+        host === 'lms.yourcompany.com' ||
+        host === 'your-lms-domain.com' ||
+        host === 'lms.captainandcompany.com' ||
+        host === 'yourcompany.com' ||
+        host === 'example.com' ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.endsWith('.run.app')
+      )
+    } catch {
+      return true
+    }
+  }
+  const candidates = [configured, Deno.env.get('LMS_PUBLIC_URL'), origin]
+  for (const item of candidates) {
+    const trimmed = (item ?? '').trim()
+    if (trimmed && !isBlocked(trimmed)) {
+      return (/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`).replace(/\/+$/, '')
+    }
+  }
+  return fallback
+}
+
 function buildCourseUrl(baseUrl: string, modules: ModuleRow[], courseId: number, department: string): string {
-  const cleanBase = (baseUrl || Deno.env.get('LMS_PUBLIC_URL') || 'https://lmscaptain.netlify.app').replace(/\/+$/, '')
+  const cleanBase = resolveMonitorBaseUrl(baseUrl)
   const lessons = modules
     .filter((m) => m.course_id === courseId && !m.is_draft && !m.is_archived && (m.department === 'General' || m.department === department))
     .sort((a, b) => (a.lesson_order ?? 0) - (b.lesson_order ?? 0) || a.id - b.id)
@@ -329,7 +358,7 @@ async function handleRunMonitor(
     lms_base_url: payload.origin ?? '',
   }
 
-  const effectiveBaseUrl = settings.lms_base_url || payload.origin || ''
+  const effectiveBaseUrl = resolveMonitorBaseUrl(settings.lms_base_url, payload.origin)
   const enrolments = (enrolmentsRes.data ?? []) as EnrolmentRecord[]
   const profiles = (profilesRes.data ?? []) as ProfileRow[]
   const courses = (coursesRes.data ?? []) as CourseRow[]
@@ -509,7 +538,7 @@ async function handleCourseStarted(
   })
 
   const modules = (modulesRes.data ?? []) as ModuleRow[]
-  const courseUrl = buildCourseUrl(effectiveSettings.lms_base_url || payload.origin || '', modules, course.id, employee.department)
+  const courseUrl = buildCourseUrl(resolveMonitorBaseUrl(effectiveSettings.lms_base_url, payload.origin), modules, course.id, employee.department)
 
   const res = await sendAndRecordNotification({
     supabaseAdmin,
@@ -626,7 +655,7 @@ async function handleSendTest(
     lms_base_url: payload.origin ?? '',
   }
 
-  const baseUrl = (effective.lms_base_url || payload.origin || 'https://lms.captainandcompany.com').replace(/\/+$/, '')
+  const baseUrl = resolveMonitorBaseUrl(effective.lms_base_url, payload.origin)
   const cc = (payload.cc_emails ?? []).map((e) => e.trim().toLowerCase()).filter((e) => e.includes('@') && e !== toEmail)
   const rendered = renderCourseNotificationEmail({
     notificationType: 'manual_test',

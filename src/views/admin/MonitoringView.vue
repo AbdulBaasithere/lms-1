@@ -15,6 +15,7 @@ import {
   type EnrichedEnrolment,
   type MonitoringDashboardData,
 } from '@/lib/monitoring'
+import { resolveEffectiveLmsBaseUrl } from '@/lib/lmsUrl'
 import type { EmailProviderType, NotificationSettings } from '@/lib/database.types'
 import BaseModal from '@/components/BaseModal.vue'
 
@@ -63,7 +64,10 @@ async function load() {
   loading.value = true
   const loaded = await loadMonitoringDashboardData()
   data.value = loaded
-  form.value = { ...loaded.settings }
+  form.value = {
+    ...loaded.settings,
+    lms_base_url: resolveEffectiveLmsBaseUrl(loaded.settings.lms_base_url),
+  }
   reminderDaysInput.value = (loaded.settings.reminder_days ?? [7, 3, 1]).join(', ')
   if (!testToEmail.value && auth.profile?.email) {
     testToEmail.value = auth.profile.email
@@ -276,7 +280,7 @@ async function handleSaveSettings() {
       sender_email: form.value.sender_email.trim() || 'lms@captainandcompany.com',
       default_hr_email: form.value.default_hr_email?.trim() || null,
       email_provider: form.value.email_provider,
-      lms_base_url: form.value.lms_base_url.trim(),
+      lms_base_url: resolveEffectiveLmsBaseUrl(form.value.lms_base_url),
     },
     auth.profile?.id,
   )
@@ -775,7 +779,7 @@ async function handleSaveEnrolment() {
 
           <div class="field">
             <label>LMS Public Base URL (used in email CTA links)</label>
-            <input v-model="form.lms_base_url" type="url" placeholder="https://lms.yourcompany.com" />
+            <input v-model="form.lms_base_url" type="url" placeholder="https://lmscaptain.netlify.app/" />
           </div>
 
           <div class="note-box">

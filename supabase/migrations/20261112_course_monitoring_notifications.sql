@@ -125,7 +125,7 @@ create table if not exists public.notification_settings (
   default_hr_email text,
   email_provider text not null default 'resend'
     check (email_provider in ('resend', 'smtp', 'm365', 'google_workspace')),
-  lms_base_url text not null default '',
+  lms_base_url text not null default 'https://lmscaptain.netlify.app/',
   updated_by uuid references public.profiles(id) on delete set null,
   updated_at timestamptz not null default now()
 );

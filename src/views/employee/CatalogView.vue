@@ -12,7 +12,7 @@ import {
   type CourseVM,
   type CourseProgress,
 } from '@/lib/courses'
-import { loadEmployeeCoursesAndEnrolments } from '@/lib/courseAssignments'
+import { loadAllPublishedCoursesAndEnrolments } from '@/lib/courseAssignments'
 import CertificateModal from '@/components/CertificateModal.vue'
 import { buildCertificateData, type CertificateData } from '@/lib/certificate'
 import type { CourseDifficulty, CourseEnrolment, VideoCompletion } from '@/lib/database.types'
@@ -35,16 +35,18 @@ const statusFilter = ref<'All' | 'In progress' | 'Completed' | 'Not started'>('A
 const assignedOnly = ref(false)
 
 onMounted(async () => {
-  const dept = auth.profile?.department
   const userId = auth.profile?.id
-  if (!dept || !userId) return
-  const [assignedData, { data: comps }] = await Promise.all([
-    loadEmployeeCoursesAndEnrolments(userId, dept),
+  if (!userId) {
+    loading.value = false
+    return
+  }
+  const [catalogData, { data: comps }] = await Promise.all([
+    loadAllPublishedCoursesAndEnrolments(userId),
     supabase.from('video_completions').select('*').eq('user_id', userId),
   ])
   completions.value = (comps ?? []) as VideoCompletion[]
-  courses.value = assignedData.courses
-  enrolmentByCourseId.value = assignedData.enrolmentByCourseId
+  courses.value = catalogData.courses
+  enrolmentByCourseId.value = catalogData.enrolmentByCourseId
   loading.value = false
 })
 
@@ -259,7 +261,14 @@ function open(c: CourseWithProgress) {
 
     <!-- Course Cards Grid -->
     <div class="course-grid">
-      <button v-for="c in shown" :key="c.id" class="card course-card" @click="open(c)">
+      <button
+        v-for="c in shown"
+        :key="c.id"
+        class="card course-card"
+        :class="{ 'is-empty': c.lessons.length === 0 }"
+        :aria-disabled="c.lessons.length === 0"
+        @click="open(c)"
+      >
         <div class="cover" :style="{ background: c.color }">
           <span class="cat">{{ c.category }}</span>
 
@@ -303,6 +312,9 @@ function open(c: CourseWithProgress) {
                 <template v-else-if="c.progress.status === 'in-progress'">
                   {{ c.progress.done }} of {{ c.progress.total }} lessons completed
                 </template>
+                <template v-else-if="c.progress.total === 0">
+                  No lessons added yet
+                </template>
                 <template v-else>
                   0 of {{ c.progress.total }} lessons completed
                 </template>
@@ -338,6 +350,9 @@ function open(c: CourseWithProgress) {
               </div>
               <span v-else-if="c.progress.status === 'in-progress' && c.progress.nextLesson" class="footer-note continue">
                 <span>Continue: {{ c.progress.nextLesson.title }} →</span>
+              </span>
+              <span v-else-if="c.progress.total === 0" class="footer-note not-started">
+                <span>Lessons coming soon</span>
               </span>
               <span v-else class="footer-note not-started">
                 <span>Start lesson 1 →</span>
@@ -565,6 +580,13 @@ function open(c: CourseWithProgress) {
 .course-card:hover {
   transform: translateY(-3px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+}
+.course-card.is-empty {
+  cursor: default;
+}
+.course-card.is-empty:hover {
+  transform: none;
+  box-shadow: none;
 }
 .cover {
   height: 124px;

@@ -167,7 +167,7 @@ Run in your terminal (with Supabase CLI linked to your project):
 ```bash
 npx supabase secrets set \
   CRON_SECRET="$(openssl rand -hex 32)" \
-  LMS_PUBLIC_URL="https://your-lms-domain.com" \
+  LMS_PUBLIC_URL="https://lmscaptain.netlify.app/" \
   ORGANIZATION_NAME="Captain LMS" \
   LMS_FROM_EMAIL="Captain LMS <lms@yourcompany.com>"
 ```

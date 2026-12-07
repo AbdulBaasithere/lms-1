@@ -10,6 +10,7 @@ import {
   type MonitoringSettings,
 } from '../supabase/functions/course-notification-monitor/monitor-logic.ts'
 import { renderCourseNotificationEmail } from '../supabase/functions/course-notification-monitor/email-templates.ts'
+import { DEFAULT_LMS_BASE_URL, resolveEffectiveLmsBaseUrl } from '../src/lib/lmsUrl.ts'
 
 const BASE_SETTINGS: MonitoringSettings = {
   enabled: true,
@@ -243,3 +244,20 @@ test('8. Renders HTML & text email templates for 3d reminder and 1d final remind
   assert.match(oneDayFinal.html, /FINAL REMINDER/)
   assert.match(oneDayFinal.html, /Complete Course Today/)
 })
+
+test('9. resolveEffectiveLmsBaseUrl defaults to https://lmscaptain.netlify.app/ and replaces placeholder or local URLs', () => {
+  assert.equal(DEFAULT_LMS_BASE_URL, 'https://lmscaptain.netlify.app/')
+  assert.equal(resolveEffectiveLmsBaseUrl(''), 'https://lmscaptain.netlify.app/')
+  assert.equal(resolveEffectiveLmsBaseUrl('https://lms.yourcompany.com/'), 'https://lmscaptain.netlify.app/')
+  assert.equal(resolveEffectiveLmsBaseUrl('https://lms.yourcompany.com'), 'https://lmscaptain.netlify.app/')
+  assert.equal(resolveEffectiveLmsBaseUrl('http://localhost:3000'), 'https://lmscaptain.netlify.app/')
+  assert.equal(
+    resolveEffectiveLmsBaseUrl('https://lmscaptain.netlify.app/'),
+    'https://lmscaptain.netlify.app/',
+  )
+  assert.equal(
+    resolveEffectiveLmsBaseUrl('https://portal.customlms.com'),
+    'https://portal.customlms.com',
+  )
+})
+

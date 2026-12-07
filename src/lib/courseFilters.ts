@@ -74,3 +74,44 @@ export function filterCatalogCourses<
     return matchesCategory && matchesDifficulty && matchesStatus && matchesSearch
   })
 }
+
+export interface CourseVisibilityItem {
+  dbId: number | null
+  category: string
+  isPublished: boolean
+  lessons: Array<{ department: string }>
+}
+
+/**
+ * Selects courses that belong in the public Course Catalog ("Courses"):
+ * - Every published course created in Admin (regardless of category/department or whether lessons are added yet)
+ * - Plus any non-empty virtual fallback courses when modules aren't linked to a DB course yet
+ */
+export function selectAdminCatalogCourses<T extends CourseVisibilityItem>(courses: T[]): T[] {
+  return courses.filter((c) => {
+    if (c.dbId !== null) return c.isPublished
+    return c.lessons.length > 0
+  })
+}
+
+/**
+ * Selects courses for an employee's personal track (Dashboard / My Modules):
+ * General + employee's department + explicitly assigned courses, with at least one lesson.
+ */
+export function selectEmployeeTrackCourses<T extends CourseVisibilityItem>(
+  courses: T[],
+  department: string,
+  assignedCourseIds: Set<number>,
+): T[] {
+  return courses.filter((c) => {
+    if (c.dbId !== null && !c.isPublished) return false
+    if (c.lessons.length === 0) return false
+    if (c.dbId !== null && assignedCourseIds.has(c.dbId)) return true
+    return (
+      c.category === 'General' ||
+      c.category === department ||
+      c.lessons.some((l) => l.department === 'General' || l.department === department)
+    )
+  })
+}
+

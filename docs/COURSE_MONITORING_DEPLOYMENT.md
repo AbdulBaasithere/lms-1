@@ -45,7 +45,7 @@ Set secrets via Supabase CLI:
 # or can be explicitly verified in Project Settings -> Edge Functions)
 npx supabase secrets set \
   CRON_SECRET="$(openssl rand -hex 32)" \
-  LMS_PUBLIC_URL="https://lms.yourcompany.com" \
+  LMS_PUBLIC_URL="https://lmscaptain.netlify.app/" \
   ORGANIZATION_NAME="Captain LMS" \
   LMS_FROM_EMAIL="Captain LMS <lms@yourcompany.com>"
 ```

@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase'
 import { isActive } from '@/lib/employees'
+import { DEFAULT_LMS_BASE_URL, resolveEffectiveLmsBaseUrl } from './lmsUrl'
 import type {
   Course,
   CourseEnrolment,
@@ -133,7 +134,7 @@ export const DEFAULT_MONITORING_SETTINGS: NotificationSettings = {
   sender_email: 'lms@captainandcompany.com',
   default_hr_email: null,
   email_provider: 'resend',
-  lms_base_url: typeof window !== 'undefined' ? window.location.origin : '',
+  lms_base_url: DEFAULT_LMS_BASE_URL,
   updated_by: null,
   updated_at: new Date().toISOString(),
 }
@@ -345,9 +346,15 @@ export async function loadMonitoringDashboardData(): Promise<MonitoringDashboard
     }
   })
 
+  const rawSettings = (settingsRes.data as NotificationSettings | null) ?? { ...DEFAULT_MONITORING_SETTINGS }
+  const settings: NotificationSettings = {
+    ...rawSettings,
+    lms_base_url: resolveEffectiveLmsBaseUrl(rawSettings.lms_base_url),
+  }
+
   return {
     schemaReady: true,
-    settings: (settingsRes.data as NotificationSettings | null) ?? { ...DEFAULT_MONITORING_SETTINGS },
+    settings,
     profiles,
     courses,
     enrolments,

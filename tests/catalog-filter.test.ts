@@ -1,6 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { filterCatalogCourses, resolveCourseDifficulty } from '../src/lib/courseFilters.ts'
+import {
+  filterCatalogCourses,
+  resolveCourseDifficulty,
+  selectAdminCatalogCourses,
+  selectEmployeeTrackCourses,
+} from '../src/lib/courseFilters.ts'
 import type { CourseDifficulty, Module } from '../src/lib/database.types.ts'
 
 function makeModule(id: number, quizRequired = false): Module {
@@ -103,3 +108,57 @@ test('3. Filters cleanly by category, difficulty level, and completion status co
   })
   assert.equal(noMatch.length, 0)
 })
+
+test('4. Course catalog includes all published Admin-created courses across every category and even with 0 lessons', () => {
+  const adminCourses = [
+    {
+      dbId: 10,
+      title: 'Company Onboarding',
+      category: 'General',
+      isPublished: true,
+      lessons: [{ department: 'General' }],
+    },
+    {
+      dbId: 11,
+      title: 'Enterprise Sales Playbook',
+      category: 'Sales',
+      isPublished: true,
+      lessons: [{ department: 'Sales' }],
+    },
+    {
+      dbId: 12,
+      title: 'Warehouse Safety Certification',
+      category: 'Operations',
+      isPublished: true,
+      lessons: [], // Newly created in Admin with no lessons attached yet
+    },
+    {
+      dbId: 13,
+      title: 'Internal Draft Course',
+      category: 'Engineering',
+      isPublished: false,
+      lessons: [{ department: 'Engineering' }],
+    },
+    {
+      dbId: null,
+      title: 'Unassigned virtual group (empty)',
+      category: 'General',
+      isPublished: true,
+      lessons: [],
+    },
+  ]
+
+  const catalogVisible = selectAdminCatalogCourses(adminCourses)
+  assert.deepEqual(
+    catalogVisible.map((c) => c.dbId),
+    [10, 11, 12],
+  )
+
+  // Employee personal track still narrows to General + own dept + explicitly assigned (with lessons)
+  const trackVisible = selectEmployeeTrackCourses(adminCourses, 'Engineering', new Set([11]))
+  assert.deepEqual(
+    trackVisible.map((c) => c.dbId),
+    [10, 11],
+  )
+})
+

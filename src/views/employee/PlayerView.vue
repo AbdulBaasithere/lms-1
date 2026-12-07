@@ -8,7 +8,7 @@ import { notifyQuizUnlocked } from '@/lib/notifications'
 import { loadYouTubeIframeApi, type YTPlayer } from '@/lib/youtube'
 import { documentEmbedUrl, hasAnyVideo, hydrateModuleUploadedVideo } from '@/lib/materials'
 import { courseProgress, type CourseVM } from '@/lib/courses'
-import { loadEmployeeCoursesAndEnrolments } from '@/lib/courseAssignments'
+import { loadAllPublishedCoursesAndEnrolments } from '@/lib/courseAssignments'
 import PracticeQuiz from '@/components/PracticeQuiz.vue'
 import CertificateModal from '@/components/CertificateModal.vue'
 import { buildCertificateData, type CertificateData } from '@/lib/certificate'
@@ -153,15 +153,14 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 async function loadCourseContext() {
-  const dept = auth.profile?.department
   const userId = auth.profile?.id
-  if (!dept || !userId || !module_.value) return
-  const [assignedData, { data: comps }] = await Promise.all([
-    loadEmployeeCoursesAndEnrolments(userId, dept),
+  if (!userId || !module_.value) return
+  const [catalogData, { data: comps }] = await Promise.all([
+    loadAllPublishedCoursesAndEnrolments(userId),
     supabase.from('video_completions').select('*').eq('user_id', userId),
   ])
   courseCompletions.value = (comps ?? []) as VideoCompletion[]
-  course.value = assignedData.courses.find((c) => c.lessons.some((l) => l.id === module_.value!.id)) ?? null
+  course.value = catalogData.courses.find((c) => c.lessons.some((l) => l.id === module_.value!.id)) ?? null
 
   const activeCourseId = course.value?.dbId ?? module_.value.course_id ?? null
   void recordLearningActivity({
