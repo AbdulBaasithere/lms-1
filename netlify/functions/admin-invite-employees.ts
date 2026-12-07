@@ -7,7 +7,7 @@ import {
   generateInviteLinkForEmployee,
   getResendInviteConfig,
   isReservedRecipientDomain,
-  resolvePublicRedirectUrl,
+  resolvePublicAppOrigin,
   resolveResendSender,
   sendBatchResendEmails,
   type ResendEmailObject,
@@ -71,7 +71,8 @@ export default async (req: Request) => {
   if (!rows.length) return json({ error: 'No rows to invite' }, 400)
   if (rows.length > 100) return json({ error: 'Max 100 rows per import' }, 400)
 
-  const redirectTo = resolvePublicRedirectUrl(req)
+  const appOrigin = resolvePublicAppOrigin(req)
+  const redirectTo = appOrigin ? `${appOrigin}/accept-invite` : undefined
   const resolvedSender = await resolveResendSender(resendConfig.apiKey, resendConfig.from)
   const results: { email: string; success: boolean; provider?: string; messageId?: string; error?: string }[] =
     Array.from({ length: rows.length })
@@ -126,6 +127,7 @@ export default async (req: Request) => {
       fullName,
       department,
       role,
+      appOrigin,
       redirectTo,
     })
 
@@ -150,6 +152,7 @@ export default async (req: Request) => {
         department,
         role,
         actionLink: linkRes.actionLink,
+        websiteUrl: appOrigin,
       }),
     })
   }
@@ -167,10 +170,12 @@ export default async (req: Request) => {
       const item = prepared[i]!
       const outcome = dispatched.outcomes[i]!
       if (outcome.ok) {
-        await admin
+        const { error: profileErr } = await admin
           .from('profiles')
-          .update({ role: item.role, full_name: item.fullName, department: item.department })
-          .eq('id', item.userId)
+          .upsert({ id: item.userId, role: item.role, full_name: item.fullName, department: item.department }, { onConflict: 'id' })
+        if (profileErr) {
+          console.warn(`[invite:profile] profile upsert failed user=${item.userId}: ${profileErr.message}`)
+        }
         results[item.rowIndex] = {
           email: item.email,
           success: true,

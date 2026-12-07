@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { supabaseConfigured, hasSecretKeyInClient } from '@/lib/supabase'
 import { loadDepartments } from '@/lib/departments'
 import { APP_VERSION } from '@/lib/version'
 import ThemeToggle from '@/components/ThemeToggle.vue'
 
+const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
@@ -22,6 +23,29 @@ const busy = ref(false)
 const buildVersionLabel = computed(() => `BUILD_VER_${APP_VERSION.replace(/^v/i, '')}`)
 
 onMounted(async () => {
+  const hashParams =
+    typeof window !== 'undefined' && window.location.hash
+      ? new URLSearchParams(window.location.hash.replace(/^#/, ''))
+      : new URLSearchParams()
+
+  if (route.query.token_hash || route.query.code || hashParams.get('access_token')) {
+    await router.replace({
+      path: '/accept-invite',
+      query: route.query,
+      hash: typeof window !== 'undefined' ? window.location.hash : '',
+    })
+    return
+  }
+
+  const forwardedErr =
+    (typeof route.query.auth_error === 'string' && route.query.auth_error) ||
+    (typeof route.query.error_description === 'string' && route.query.error_description) ||
+    hashParams.get('error_description') ||
+    hashParams.get('error')
+  if (forwardedErr) {
+    error.value = forwardedErr
+  }
+
   departments.value = (await loadDepartments()).map((d) => d.name)
   department.value = departments.value[0] ?? ''
 })

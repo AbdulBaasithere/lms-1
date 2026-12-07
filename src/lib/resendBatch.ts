@@ -14,9 +14,11 @@ export interface InviteEmailParams {
   department: string
   role: string
   actionLink: string
+  websiteUrl?: string
 }
 
 export const RESEND_MAX_BATCH_SIZE = 100
+export const DEFAULT_LMS_PUBLIC_URL = 'https://lmscaptain.netlify.app'
 
 const RESERVED_RECIPIENT_DOMAINS = new Set([
   'example.com',
@@ -98,6 +100,142 @@ export function escapeHtmlForEmail(value: string): string {
     .replace(/'/g, '&#39;')
 }
 
+const PLACEHOLDER_PUBLIC_HOSTS = new Set([
+  'your-site.netlify.app',
+  'your-app.vercel.app',
+  'yourcompany.com',
+  'yourdomain.com',
+  'company.com',
+])
+
+export const VALID_INVITE_VERIFICATION_TYPES = new Set([
+  'invite',
+  'magiclink',
+  'signup',
+  'recovery',
+  'email',
+] as const)
+
+export type InviteVerificationType = 'invite' | 'magiclink' | 'signup' | 'recovery' | 'email'
+
+const PLACEHOLDER_URL_SUFFIXES = ['.example', '.invalid', '.test']
+
+export function isPlaceholderPublicUrl(rawUrl?: string): boolean {
+  const trimmed = (rawUrl ?? '').trim()
+  if (!trimmed) return false
+  if (isPlaceholderSecretValue(trimmed)) return true
+  try {
+    const parsed = new URL(trimmed)
+    const host = parsed.hostname.toLowerCase()
+    if (!host) return true
+    if (PLACEHOLDER_PUBLIC_HOSTS.has(host)) return true
+    if (host.startsWith('placeholder.')) return true
+    if (RESERVED_RECIPIENT_DOMAINS.has(host)) return true
+    for (const suffix of PLACEHOLDER_URL_SUFFIXES) {
+      if (host.endsWith(suffix) || host === suffix.slice(1)) return true
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
+export function sanitizePublicOrigin(rawUrl?: string): string {
+  const trimmed = (rawUrl ?? '').trim()
+  if (!trimmed || /[\r\n\t\s]/.test(trimmed)) return ''
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
+    if (parsed.username || parsed.password) return ''
+    if (!parsed.hostname || isPlaceholderPublicUrl(parsed.origin)) return ''
+    return parsed.origin
+  } catch {
+    return ''
+  }
+}
+
+export function isEphemeralPreviewOrigin(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname.toLowerCase()
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '[::1]' ||
+      host.endsWith('.local') ||
+      host.endsWith('.run.app')
+    )
+  } catch {
+    return true
+  }
+}
+
+export function resolveConfiguredPublicOrigin(env: Record<string, string | undefined>): string | undefined {
+  const candidates = [env.LMS_PUBLIC_URL, env.VITE_LMS_PUBLIC_URL, env.PUBLIC_SITE_URL]
+  for (const raw of candidates) {
+    const trimmed = (raw ?? '').trim()
+    if (!trimmed || /[\r\n\t\s]/.test(trimmed)) continue
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+    const clean = sanitizePublicOrigin(withScheme)
+    if (clean) return clean
+  }
+  return undefined
+}
+
+export function resolvePublicAppOriginFromParts(params: {
+  env: Record<string, string | undefined>
+  originHeader?: string | null
+  forwardedProto?: string | null
+  forwardedHost?: string | null
+  hostHeader?: string | null
+  refererHeader?: string | null
+  requestUrl?: string | null
+}): string {
+  const configured = resolveConfiguredPublicOrigin(params.env)
+  if (configured) return configured
+
+  const candidates: string[] = []
+
+  const originCandidate = sanitizePublicOrigin(params.originHeader || '')
+  if (originCandidate) candidates.push(originCandidate)
+
+  const protoHeader = (params.forwardedProto || '').split(',')[0]?.trim().toLowerCase()
+  const host = (params.forwardedHost || params.hostHeader || '').split(',')[0]?.trim()
+  if (host && !host.includes('@') && !/[\s\\]/.test(host)) {
+    const proto = protoHeader === 'http' || protoHeader === 'https' ? protoHeader : 'https'
+    const clean = sanitizePublicOrigin(`${proto}://${host}`)
+    if (clean) candidates.push(clean)
+  }
+
+  const refererCandidate = sanitizePublicOrigin(params.refererHeader || '')
+  if (refererCandidate) candidates.push(refererCandidate)
+
+  const platformCandidates = [
+    params.env.URL,
+    params.env.DEPLOY_PRIME_URL,
+    params.env.VERCEL_PROJECT_PRODUCTION_URL,
+    params.env.VERCEL_URL,
+  ]
+  for (const rawCandidate of platformCandidates) {
+    const trimmed = (rawCandidate ?? '').trim()
+    if (!trimmed) continue
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+    const clean = sanitizePublicOrigin(withScheme)
+    if (clean) candidates.push(clean)
+  }
+
+  const reqCandidate = sanitizePublicOrigin(params.requestUrl || '')
+  if (reqCandidate) candidates.push(reqCandidate)
+
+  for (const candidate of candidates) {
+    if (!isEphemeralPreviewOrigin(candidate)) {
+      return candidate
+    }
+  }
+
+  return DEFAULT_LMS_PUBLIC_URL
+}
+
 export function sanitizeHttpUrl(raw: string): string {
   try {
     const parsed = new URL(raw.trim())
@@ -110,6 +248,23 @@ export function sanitizeHttpUrl(raw: string): string {
   return ''
 }
 
+export function buildDirectAppInviteLink(params: {
+  appOrigin?: string
+  hashedToken?: string
+  verificationType?: string
+  fallbackActionLink: string
+}): string {
+  const cleanOrigin = sanitizePublicOrigin(params.appOrigin)
+  const cleanToken = (params.hashedToken ?? '').trim()
+  const rawType = (params.verificationType ?? 'invite').trim().toLowerCase() as InviteVerificationType
+
+  if (cleanOrigin && cleanToken && VALID_INVITE_VERIFICATION_TYPES.has(rawType)) {
+    return `${cleanOrigin}/accept-invite?token_hash=${encodeURIComponent(cleanToken)}&type=${encodeURIComponent(rawType)}`
+  }
+
+  return sanitizeHttpUrl(params.fallbackActionLink)
+}
+
 export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailObject {
   const firstName = params.fullName.trim().split(/\s+/)[0] || params.fullName.trim() || 'there'
   const safeOrg = escapeHtmlForEmail(params.organizationName)
@@ -118,6 +273,10 @@ export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailO
   const safeRole = escapeHtmlForEmail((params.role || 'employee').toUpperCase())
   const safeActionUrl = sanitizeHttpUrl(params.actionLink)
   const safeLinkHtml = escapeHtmlForEmail(safeActionUrl)
+  const cleanWebsite = sanitizePublicOrigin(params.websiteUrl)
+  const websiteLineHtml = cleanWebsite
+    ? `<p style="margin: 14px 0 0; font-size: 12.5px; color: #64748b;">Portal: <a href="${escapeHtmlForEmail(`${cleanWebsite}/`)}" style="color: #2f5be8;">${escapeHtmlForEmail(`${cleanWebsite}/`)}</a></p>`
+    : ''
 
   const subject = `You're invited to ${params.organizationName}`
   const html = `
@@ -127,7 +286,7 @@ export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailO
       </div>
       <div style="border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 12px 12px; padding: 24px; background: #ffffff;">
         <h2 style="margin: 0 0 12px; font-size: 20px; color: #0f1b33;">Welcome, ${safeName}</h2>
-        <p style="margin: 0 0 14px;">You have been invited to join <strong>${safeOrg}</strong>.</p>
+        <p style="margin: 0 0 14px;">You have been invited to join <strong>${safeOrg}</strong>. Open the link below to activate your account and set your password.</p>
         <p style="margin: 0 0 18px; font-size: 14px; color: #475569;">
           <strong>Department:</strong> ${safeDept}<br />
           <strong>Role:</strong> ${safeRole}
@@ -141,6 +300,7 @@ export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailO
           If the button doesn't work, copy and paste this link into your browser:
         </p>
         <p style="margin: 0; font-size: 12px; word-break: break-all; color: #334155;">${safeLinkHtml}</p>
+        ${websiteLineHtml}
       </div>
     </div>
   `.trim()
@@ -151,8 +311,9 @@ export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailO
     `Department: ${params.department || 'General'}`,
     `Role: ${params.role || 'employee'}`,
     '',
-    `Accept your invitation and access the LMS here:`,
+    `Accept your invitation, set your password, and access the LMS here:`,
     safeActionUrl,
+    ...(cleanWebsite ? ['', `Portal URL: ${cleanWebsite}/`] : []),
   ].join('\n')
 
   return {

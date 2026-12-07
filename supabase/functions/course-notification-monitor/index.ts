@@ -164,7 +164,7 @@ async function resolveEmployeeEmail(
 }
 
 function buildCourseUrl(baseUrl: string, modules: ModuleRow[], courseId: number, department: string): string {
-  const cleanBase = (baseUrl || Deno.env.get('LMS_PUBLIC_URL') || 'https://lms.captainandcompany.com').replace(/\/+$/, '')
+  const cleanBase = (baseUrl || Deno.env.get('LMS_PUBLIC_URL') || 'https://lmscaptain.netlify.app').replace(/\/+$/, '')
   const lessons = modules
     .filter((m) => m.course_id === courseId && !m.is_draft && !m.is_archived && (m.department === 'General' || m.department === department))
     .sort((a, b) => (a.lesson_order ?? 0) - (b.lesson_order ?? 0) || a.id - b.id)

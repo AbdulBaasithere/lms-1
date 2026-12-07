@@ -5,11 +5,33 @@ import { useWidgetsStore } from '@/stores/widgets'
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
-    { path: '/', redirect: '/login' },
+    {
+      path: '/',
+      redirect: (to) => {
+        const rawHash = typeof window !== 'undefined' ? window.location.hash : to.hash
+        const hasAuthHash = Boolean(rawHash && /(?:access_token|refresh_token|error|error_description)=/i.test(rawHash))
+        const hasInviteQuery = Boolean(to.query.token_hash || to.query.code)
+        if (hasAuthHash || hasInviteQuery) {
+          return { path: '/accept-invite', query: to.query, hash: rawHash }
+        }
+        return '/login'
+      },
+    },
     {
       path: '/login',
       name: 'login',
       component: () => import('@/views/auth/LoginView.vue'),
+      meta: { public: true },
+    },
+    {
+      path: '/accept-invite',
+      name: 'accept-invite',
+      component: () => import('@/views/auth/AcceptInviteView.vue'),
+      meta: { public: true },
+    },
+    {
+      path: '/auth/callback',
+      redirect: (to) => ({ path: '/accept-invite', query: to.query, hash: to.hash }),
       meta: { public: true },
     },
     {
@@ -224,6 +246,20 @@ router.onError((err, to) => {
 
 router.beforeEach(async (to) => {
   if (to.meta.public) return true
+
+  const hashParams =
+    typeof window !== 'undefined' && window.location.hash
+      ? new URLSearchParams(window.location.hash.replace(/^#/, ''))
+      : new URLSearchParams()
+  const authErr =
+    (typeof to.query.error_description === 'string' && to.query.error_description) ||
+    (typeof to.query.error === 'string' && to.query.error) ||
+    hashParams.get('error_description') ||
+    hashParams.get('error')
+
+  if (authErr) {
+    return { name: 'login', query: { auth_error: authErr } }
+  }
 
   const auth = useAuthStore()
   if (auth.loading) await auth.fetchProfile()

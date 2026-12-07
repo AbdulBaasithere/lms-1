@@ -6,19 +6,30 @@ import adminInviteVercelHandler from '../api/admin-invite-employees'
 import { type NodeIncomingRequest } from '../api/_nodeAdapter'
 import { parseEmployeeCsv, parseEmployeeCsvDetailed, SAMPLE_EMPLOYEE_CSV } from '../src/lib/csv'
 import {
+  buildDirectAppInviteLink,
   buildInviteEmailPayload,
   chunkBatchItems,
+  DEFAULT_LMS_PUBLIC_URL,
   extractEmailDomain,
   inspectInviteServerConfig,
+  isPlaceholderPublicUrl,
   isPlaceholderSecretValue,
   isPlaceholderSenderDomain,
   isResendDomainUnverifiedError,
   isResendTestingModeError,
   isReservedRecipientDomain,
   parseResendBatchResponse,
+  resolveConfiguredPublicOrigin,
+  resolvePublicAppOriginFromParts,
   rewriteSenderWithVerifiedDomain,
   sanitizeHttpUrl,
+  sanitizePublicOrigin,
 } from '../src/lib/resendBatch'
+import {
+  generateInviteLinkForEmployee,
+  resolvePublicAppOrigin,
+  resolvePublicRedirectUrl,
+} from '../netlify/functions/_shared/resend-invite'
 
 function createMockNodeReqRes(opts: { method: string; url: string; body?: unknown; headers?: Record<string, string> }) {
   const req = Readable.from([]) as unknown as NodeIncomingRequest
@@ -226,4 +237,241 @@ test('admin-invite-employees endpoint names missing secrets and accepts optional
     else process.env.DIGEST_FROM = prevDigestFrom
   }
 })
+
+test('sanitizePublicOrigin, isPlaceholderPublicUrl, and buildDirectAppInviteLink build safe direct invite URLs', () => {
+  assert.equal(isPlaceholderPublicUrl('https://your-site.netlify.app'), true)
+  assert.equal(isPlaceholderPublicUrl('https://your-app.vercel.app'), true)
+  assert.equal(isPlaceholderPublicUrl('https://example.com/app'), true)
+  assert.equal(isPlaceholderPublicUrl('https://lms.captainandcompany.com/admin/employees'), false)
+
+  assert.equal(sanitizePublicOrigin('https://lms.captainandcompany.com/admin/employees?x=1'), 'https://lms.captainandcompany.com')
+  assert.equal(sanitizePublicOrigin('http://localhost:3000/app'), 'http://localhost:3000')
+  assert.equal(sanitizePublicOrigin('https://user:pass@lms.captainandcompany.com'), '')
+  assert.equal(sanitizePublicOrigin('javascript:alert(1)'), '')
+  assert.equal(sanitizePublicOrigin('https://your-app.vercel.app'), '')
+
+  assert.equal(
+    buildDirectAppInviteLink({
+      appOrigin: 'https://lms.captainandcompany.com/',
+      hashedToken: 'tok_abc+123=',
+      verificationType: 'invite',
+      fallbackActionLink: 'https://proj.supabase.co/auth/v1/verify?token=raw',
+    }),
+    'https://lms.captainandcompany.com/accept-invite?token_hash=tok_abc%2B123%3D&type=invite',
+  )
+
+  assert.equal(
+    buildDirectAppInviteLink({
+      appOrigin: 'https://lms.captainandcompany.com',
+      hashedToken: 'tok_xyz',
+      verificationType: 'magiclink',
+      fallbackActionLink: 'https://proj.supabase.co/auth/v1/verify?token=raw',
+    }),
+    'https://lms.captainandcompany.com/accept-invite?token_hash=tok_xyz&type=magiclink',
+  )
+
+  // Unsupported verification type or missing origin falls back cleanly
+  assert.equal(
+    buildDirectAppInviteLink({
+      appOrigin: 'https://lms.captainandcompany.com',
+      hashedToken: 'tok_xyz',
+      verificationType: 'unknown_type',
+      fallbackActionLink: 'https://proj.supabase.co/auth/v1/verify?token=raw',
+    }),
+    'https://proj.supabase.co/auth/v1/verify?token=raw',
+  )
+})
+
+test('resolvePublicAppOrigin ignores placeholder LMS_PUBLIC_URL and falls back to request headers / platform URLs', () => {
+  const prevPublicUrl = process.env.LMS_PUBLIC_URL
+  const prevVercelProd = process.env.VERCEL_PROJECT_PRODUCTION_URL
+  try {
+    process.env.LMS_PUBLIC_URL = 'https://your-site.netlify.app'
+    delete process.env.VERCEL_PROJECT_PRODUCTION_URL
+
+    const reqWithOrigin = new Request('https://internal.local/api/admin-invite-employees', {
+      method: 'POST',
+      headers: { origin: 'https://academy.captain.com' },
+    })
+    assert.equal(resolvePublicAppOrigin(reqWithOrigin), 'https://academy.captain.com')
+    assert.equal(resolvePublicRedirectUrl(reqWithOrigin), 'https://academy.captain.com/accept-invite')
+
+    const reqWithForwarded = new Request('http://127.0.0.1/api/admin-invite-employees', {
+      method: 'POST',
+      headers: {
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'team-lms.vercel.app',
+      },
+    })
+    assert.equal(resolvePublicAppOrigin(reqWithForwarded), 'https://team-lms.vercel.app')
+
+    process.env.LMS_PUBLIC_URL = 'https://configured.captain.com/'
+    assert.equal(resolvePublicAppOrigin(reqWithOrigin), 'https://configured.captain.com')
+  } finally {
+    if (prevPublicUrl === undefined) delete process.env.LMS_PUBLIC_URL
+    else process.env.LMS_PUBLIC_URL = prevPublicUrl
+    if (prevVercelProd === undefined) delete process.env.VERCEL_PROJECT_PRODUCTION_URL
+    else process.env.VERCEL_PROJECT_PRODUCTION_URL = prevVercelProd
+  }
+})
+
+test('generateInviteLinkForEmployee builds direct /accept-invite URLs for new and unconfirmed re-invited users', async () => {
+  const updateCalls: Array<{ id: string; metadata: unknown }> = []
+  const generateCalls: Array<{ type: string; redirectTo?: string }> = []
+
+  const mockAdmin = {
+    auth: {
+      admin: {
+        async generateLink(opts: { type: string; email: string; options?: { redirectTo?: string } }) {
+          generateCalls.push({ type: opts.type, redirectTo: opts.options?.redirectTo })
+          if (opts.email === 'new@company.com') {
+            return {
+              data: {
+                user: { id: 'user-new-1' },
+                properties: {
+                  action_link: 'https://proj.supabase.co/auth/v1/verify?token=raw1',
+                  hashed_token: 'hash_new_1',
+                  verification_type: 'invite',
+                },
+              },
+              error: null,
+            }
+          }
+          if (opts.email === 'pending@company.com') {
+            if (opts.type === 'invite') {
+              return { data: { user: null, properties: null }, error: { message: 'User already registered' } }
+            }
+            return {
+              data: {
+                user: { id: 'user-pending-2', email_confirmed_at: null, last_sign_in_at: null },
+                properties: {
+                  action_link: 'https://proj.supabase.co/auth/v1/verify?token=raw2',
+                  hashed_token: 'hash_pending_2',
+                  verification_type: 'magiclink',
+                },
+              },
+              error: null,
+            }
+          }
+          if (opts.type === 'invite') {
+            return { data: { user: null, properties: null }, error: { message: 'User already registered' } }
+          }
+          return {
+            data: {
+              user: { id: 'user-active-3', email_confirmed_at: '2026-01-01T00:00:00Z', last_sign_in_at: '2026-01-02T00:00:00Z' },
+              properties: {
+                action_link: 'https://proj.supabase.co/auth/v1/verify?token=raw3',
+                hashed_token: 'hash_active_3',
+                verification_type: 'magiclink',
+              },
+            },
+            error: null,
+          }
+        },
+        async updateUserById(id: string, attrs: { user_metadata?: unknown }) {
+          updateCalls.push({ id, metadata: attrs.user_metadata })
+          return { data: {}, error: null }
+        },
+      },
+    },
+  } as unknown as Parameters<typeof generateInviteLinkForEmployee>[0]['admin']
+
+  const newRes = await generateInviteLinkForEmployee({
+    admin: mockAdmin,
+    email: 'new@company.com',
+    fullName: 'New Hire',
+    department: 'Operations',
+    role: 'employee',
+    appOrigin: 'https://academy.captain.com',
+  })
+  assert.equal(newRes.ok, true)
+  if (newRes.ok) {
+    assert.equal(newRes.actionLink, 'https://academy.captain.com/accept-invite?token_hash=hash_new_1&type=invite')
+    assert.equal(newRes.createdNewUser, true)
+  }
+
+  const reinviteRes = await generateInviteLinkForEmployee({
+    admin: mockAdmin,
+    email: 'pending@company.com',
+    fullName: 'Pending User',
+    department: 'Safety',
+    role: 'manager',
+    appOrigin: 'https://academy.captain.com',
+  })
+  assert.equal(reinviteRes.ok, true)
+  if (reinviteRes.ok) {
+    assert.equal(reinviteRes.actionLink, 'https://academy.captain.com/accept-invite?token_hash=hash_pending_2&type=magiclink')
+    assert.equal(reinviteRes.createdNewUser, false)
+  }
+  assert.deepEqual(updateCalls, [
+    { id: 'user-pending-2', metadata: { full_name: 'Pending User', department: 'Safety', role: 'manager' } },
+  ])
+  assert.equal(generateCalls[0]?.redirectTo, 'https://academy.captain.com/accept-invite')
+
+  const activeRes = await generateInviteLinkForEmployee({
+    admin: mockAdmin,
+    email: 'active@company.com',
+    fullName: 'Active User',
+    department: 'Safety',
+    role: 'employee',
+    appOrigin: 'https://academy.captain.com',
+  })
+  assert.equal(activeRes.ok, false)
+  if (!activeRes.ok) {
+    assert.match(activeRes.error, /already registered and active/i)
+  }
+})
+
+test('resolveConfiguredPublicOrigin and resolvePublicAppOriginFromParts honor changeable env URL and default safely to lmscaptain.netlify.app', () => {
+  assert.equal(DEFAULT_LMS_PUBLIC_URL, 'https://lmscaptain.netlify.app')
+
+  // Host-only or trailing-slash LMS_PUBLIC_URL normalizes cleanly
+  assert.equal(
+    resolveConfiguredPublicOrigin({ LMS_PUBLIC_URL: 'https://lmscaptain.netlify.app/' }),
+    'https://lmscaptain.netlify.app',
+  )
+  assert.equal(
+    resolveConfiguredPublicOrigin({ LMS_PUBLIC_URL: 'lmscaptain.netlify.app' }),
+    'https://lmscaptain.netlify.app',
+  )
+  // Easily changeable when env var changes
+  assert.equal(
+    resolvePublicAppOriginFromParts({
+      env: { LMS_PUBLIC_URL: 'https://portal.customcompany.com/' },
+      originHeader: 'https://lmscaptain.netlify.app',
+    }),
+    'https://portal.customcompany.com',
+  )
+  // Ephemeral local/preview origins fall back to DEFAULT_LMS_PUBLIC_URL when env is unset
+  assert.equal(
+    resolvePublicAppOriginFromParts({
+      env: {},
+      originHeader: 'http://localhost:3000',
+      requestUrl: 'http://localhost:3000/api/admin-invite-employees',
+    }),
+    'https://lmscaptain.netlify.app',
+  )
+  assert.equal(
+    resolvePublicAppOriginFromParts({
+      env: {},
+      originHeader: 'https://ais-dev-abc123.asia-southeast1.run.app',
+    }),
+    'https://lmscaptain.netlify.app',
+  )
+
+  const email = buildInviteEmailPayload({
+    from: 'Captain LMS <lms@captainandcompany.com>',
+    organizationName: 'Captain LMS',
+    to: 'worker@captainandcompany.com',
+    fullName: 'Amina Noor',
+    department: 'Operations',
+    role: 'employee',
+    actionLink: 'https://lmscaptain.netlify.app/accept-invite?token_hash=tok_999&type=invite',
+    websiteUrl: 'https://lmscaptain.netlify.app',
+  })
+  assert.ok(email.html.includes('https://lmscaptain.netlify.app/accept-invite?token_hash=tok_999&amp;type=invite'))
+  assert.ok(email.html.includes('href="https://lmscaptain.netlify.app/"'))
+  assert.ok(email.text.includes('Portal URL: https://lmscaptain.netlify.app/'))
+})
+
 

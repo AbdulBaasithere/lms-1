@@ -12,6 +12,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import {
   createAndSendInviteViaResend,
   getResendInviteConfig,
+  resolvePublicAppOrigin,
   resolvePublicRedirectUrl,
 } from './_shared/resend-invite.js'
 import { inspectInviteServerConfig } from '../../src/lib/resendBatch.js'
@@ -96,6 +97,7 @@ export default async (req: Request) => {
       fullName,
       department,
       role,
+      appOrigin: resolvePublicAppOrigin(req),
       redirectTo: resolvePublicRedirectUrl(req),
     })
     if (!outcome.ok) return json({ error: outcome.error }, 400)

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
+  buildDirectAppInviteLink,
   buildInviteEmailPayload,
   extractEmailDomain,
   isPlaceholderSecretValue,
@@ -8,8 +9,9 @@ import {
   isResendTestingModeError,
   isReservedRecipientDomain,
   parseResendBatchResponse,
+  resolvePublicAppOriginFromParts,
   rewriteSenderWithVerifiedDomain,
-  sanitizeHttpUrl,
+  sanitizePublicOrigin,
   type ResendEmailObject,
 } from '../../../src/lib/resendBatch.js'
 
@@ -19,26 +21,20 @@ export function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-export function resolvePublicRedirectUrl(req: Request): string | undefined {
-  const configured = sanitizeHttpUrl(process.env.LMS_PUBLIC_URL || '')
-  if (configured) {
-    return `${configured.replace(/\/+$/, '')}/app`
-  }
+export function resolvePublicAppOrigin(req: Request): string {
+  return resolvePublicAppOriginFromParts({
+    env: process.env,
+    originHeader: req.headers.get('origin'),
+    forwardedProto: req.headers.get('x-forwarded-proto'),
+    forwardedHost: req.headers.get('x-forwarded-host'),
+    hostHeader: req.headers.get('host'),
+    refererHeader: req.headers.get('referer'),
+    requestUrl: req.url,
+  })
+}
 
-  const origin = sanitizeHttpUrl(req.headers.get('origin') || '')
-  if (origin) {
-    return `${origin.replace(/\/+$/, '')}/app`
-  }
-
-  const protoHeader = (req.headers.get('x-forwarded-proto') || '').split(',')[0]?.trim()
-  const host = (req.headers.get('x-forwarded-host') || req.headers.get('host') || '').split(',')[0]?.trim()
-  if (host) {
-    const proto = protoHeader === 'http' || protoHeader === 'https' ? protoHeader : 'https'
-    const candidate = sanitizeHttpUrl(`${proto}://${host}`)
-    if (candidate) return `${candidate.replace(/\/+$/, '')}/app`
-  }
-
-  return undefined
+export function resolvePublicRedirectUrl(req: Request): string {
+  return `${resolvePublicAppOrigin(req)}/accept-invite`
 }
 
 export function getResendInviteConfig(): { apiKey: string; from: string; organizationName: string } | { error: string } {
@@ -284,13 +280,16 @@ export async function generateInviteLinkForEmployee(params: {
   fullName: string
   department: string
   role: string
+  appOrigin?: string
   redirectTo?: string
 }): Promise<{ ok: true; userId: string; actionLink: string; createdNewUser: boolean } | { ok: false; error: string }> {
-  const { admin, email, fullName, department, role, redirectTo } = params
+  const { admin, email, fullName, department, role, appOrigin } = params
+  const cleanOrigin = sanitizePublicOrigin(appOrigin)
+  const effectiveRedirectTo = params.redirectTo || (cleanOrigin ? `${cleanOrigin}/accept-invite` : undefined)
 
   const linkOptions = {
     data: { full_name: fullName, department, role },
-    ...(redirectTo ? { redirectTo } : {}),
+    ...(effectiveRedirectTo ? { redirectTo: effectiveRedirectTo } : {}),
   }
 
   const inviteLinkRes = await admin.auth.admin.generateLink({
@@ -300,10 +299,19 @@ export async function generateInviteLinkForEmployee(params: {
   })
 
   if (!inviteLinkRes.error && inviteLinkRes.data?.user && inviteLinkRes.data?.properties?.action_link) {
+    const actionLink = buildDirectAppInviteLink({
+      appOrigin: cleanOrigin || undefined,
+      hashedToken: inviteLinkRes.data.properties.hashed_token,
+      verificationType: inviteLinkRes.data.properties.verification_type || 'invite',
+      fallbackActionLink: inviteLinkRes.data.properties.action_link,
+    })
+    if (!actionLink) {
+      return { ok: false, error: 'Generated invite link was invalid.' }
+    }
     return {
       ok: true,
       userId: inviteLinkRes.data.user.id,
-      actionLink: inviteLinkRes.data.properties.action_link,
+      actionLink,
       createdNewUser: true,
     }
   }
@@ -318,7 +326,7 @@ export async function generateInviteLinkForEmployee(params: {
   const magicLinkRes = await admin.auth.admin.generateLink({
     type: 'magiclink',
     email,
-    options: redirectTo ? { redirectTo } : undefined,
+    options: effectiveRedirectTo ? { redirectTo: effectiveRedirectTo } : undefined,
   })
 
   if (magicLinkRes.error || !magicLinkRes.data?.user || !magicLinkRes.data?.properties?.action_link) {
@@ -330,10 +338,28 @@ export async function generateInviteLinkForEmployee(params: {
     return { ok: false, error: 'A user with this email address is already registered and active.' }
   }
 
+  try {
+    await admin.auth.admin.updateUserById(existingUser.id, {
+      user_metadata: { full_name: fullName, department, role },
+    })
+  } catch (metaErr) {
+    console.warn(`[invite:metadata] failed updating user_metadata for ${existingUser.id}:`, metaErr)
+  }
+
+  const actionLink = buildDirectAppInviteLink({
+    appOrigin: cleanOrigin || undefined,
+    hashedToken: magicLinkRes.data.properties.hashed_token,
+    verificationType: magicLinkRes.data.properties.verification_type || 'magiclink',
+    fallbackActionLink: magicLinkRes.data.properties.action_link,
+  })
+  if (!actionLink) {
+    return { ok: false, error: 'Generated re-invite link was invalid.' }
+  }
+
   return {
     ok: true,
     userId: existingUser.id,
-    actionLink: magicLinkRes.data.properties.action_link,
+    actionLink,
     createdNewUser: false,
   }
 }
@@ -345,9 +371,10 @@ export async function createAndSendInviteViaResend(params: {
   fullName: string
   department: string
   role: string
+  appOrigin?: string
   redirectTo?: string
 }): Promise<{ ok: true; userId: string; messageId?: string } | { ok: false; error: string }> {
-  const { admin, resendConfig, email, fullName, department, role, redirectTo } = params
+  const { admin, resendConfig, email, fullName, department, role, appOrigin, redirectTo } = params
 
   const reservedDomain = isReservedRecipientDomain(email)
   if (reservedDomain) {
@@ -363,11 +390,13 @@ export async function createAndSendInviteViaResend(params: {
     fullName,
     department,
     role,
+    appOrigin,
     redirectTo,
   })
   if (!linkRes.ok) return linkRes
 
   const resolvedSender = await resolveResendSender(resendConfig.apiKey, resendConfig.from)
+  const cleanWebsite = sanitizePublicOrigin(appOrigin)
   let payload = buildInviteEmailPayload({
     from: resolvedSender.from,
     organizationName: resendConfig.organizationName,
@@ -376,6 +405,7 @@ export async function createAndSendInviteViaResend(params: {
     department,
     role,
     actionLink: linkRes.actionLink,
+    websiteUrl: cleanWebsite || undefined,
   })
 
   let sendResult = await sendSingleResendEmail(resendConfig.apiKey, payload, resendConfig.from)
@@ -400,11 +430,10 @@ export async function createAndSendInviteViaResend(params: {
 
   const { error: profileErr } = await admin
     .from('profiles')
-    .update({ role, full_name: fullName, department })
-    .eq('id', linkRes.userId)
+    .upsert({ id: linkRes.userId, role, full_name: fullName, department }, { onConflict: 'id' })
 
   if (profileErr) {
-    console.warn(`[invite:profile] profile update failed user=${linkRes.userId}: ${profileErr.message}`)
+    console.warn(`[invite:profile] profile upsert failed user=${linkRes.userId}: ${profileErr.message}`)
   }
 
   return { ok: true, userId: linkRes.userId, messageId: sendResult.messageId }

@@ -17,6 +17,7 @@ import {
   validateGeneratedQuestions,
 } from './src/lib/quizGenHelpers.ts'
 import {
+  buildDirectAppInviteLink,
   buildInviteEmailPayload,
   extractEmailDomain,
   inspectInviteServerConfig,
@@ -26,8 +27,9 @@ import {
   isResendTestingModeError,
   isReservedRecipientDomain,
   parseResendBatchResponse,
+  resolvePublicAppOriginFromParts,
   rewriteSenderWithVerifiedDomain,
-  sanitizeHttpUrl,
+  sanitizePublicOrigin,
   type ResendEmailObject,
 } from './src/lib/resendBatch.ts'
 
@@ -810,26 +812,18 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function resolvePublicRedirectUrl(req: Request): string | undefined {
-  const configured = sanitizeHttpUrl(process.env.LMS_PUBLIC_URL || '')
-  if (configured) {
-    return `${configured.replace(/\/+$/, '')}/app`
-  }
-
-  const origin = sanitizeHttpUrl(req.headers.origin || '')
-  if (origin) {
-    return `${origin.replace(/\/+$/, '')}/app`
-  }
-
-  const protoHeader = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim()
-  const hostHeader = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.get('host')
-  if (hostHeader) {
-    const proto = protoHeader === 'http' || protoHeader === 'https' ? protoHeader : req.protocol || 'https'
-    const candidate = sanitizeHttpUrl(`${proto}://${hostHeader}`)
-    if (candidate) return `${candidate.replace(/\/+$/, '')}/app`
-  }
-
-  return undefined
+function resolvePublicAppOrigin(req: Request): string {
+  const forwardedProtoRaw = req.headers['x-forwarded-proto']
+  const forwardedHostRaw = req.headers['x-forwarded-host']
+  return resolvePublicAppOriginFromParts({
+    env: process.env,
+    originHeader: req.headers.origin,
+    forwardedProto: Array.isArray(forwardedProtoRaw) ? forwardedProtoRaw[0] : forwardedProtoRaw,
+    forwardedHost: Array.isArray(forwardedHostRaw) ? forwardedHostRaw[0] : forwardedHostRaw,
+    hostHeader: req.get('host'),
+    refererHeader: req.headers.referer,
+    requestUrl: `${req.protocol || 'https'}://${req.get('host') || 'localhost'}${req.originalUrl || '/'}`,
+  })
 }
 
 interface ResolvedSender {
@@ -1122,13 +1116,16 @@ async function generateInviteLinkForEmployee(params: {
   fullName: string
   department: string
   role: string
+  appOrigin?: string
   redirectTo?: string
 }): Promise<{ ok: true; userId: string; actionLink: string; createdNewUser: boolean } | { ok: false; error: string }> {
-  const { admin, email, fullName, department, role, redirectTo } = params
+  const { admin, email, fullName, department, role, appOrigin } = params
+  const cleanOrigin = sanitizePublicOrigin(appOrigin)
+  const effectiveRedirectTo = params.redirectTo || (cleanOrigin ? `${cleanOrigin}/accept-invite` : undefined)
 
   const linkOptions = {
     data: { full_name: fullName, department, role },
-    ...(redirectTo ? { redirectTo } : {}),
+    ...(effectiveRedirectTo ? { redirectTo: effectiveRedirectTo } : {}),
   }
 
   const inviteLinkRes = await admin.auth.admin.generateLink({
@@ -1138,10 +1135,19 @@ async function generateInviteLinkForEmployee(params: {
   })
 
   if (!inviteLinkRes.error && inviteLinkRes.data?.user && inviteLinkRes.data?.properties?.action_link) {
+    const actionLink = buildDirectAppInviteLink({
+      appOrigin: cleanOrigin || undefined,
+      hashedToken: inviteLinkRes.data.properties.hashed_token,
+      verificationType: inviteLinkRes.data.properties.verification_type || 'invite',
+      fallbackActionLink: inviteLinkRes.data.properties.action_link,
+    })
+    if (!actionLink) {
+      return { ok: false, error: 'Generated invite link was invalid.' }
+    }
     return {
       ok: true,
       userId: inviteLinkRes.data.user.id,
-      actionLink: inviteLinkRes.data.properties.action_link,
+      actionLink,
       createdNewUser: true,
     }
   }
@@ -1159,7 +1165,7 @@ async function generateInviteLinkForEmployee(params: {
   const magicLinkRes = await admin.auth.admin.generateLink({
     type: 'magiclink',
     email,
-    options: redirectTo ? { redirectTo } : undefined,
+    options: effectiveRedirectTo ? { redirectTo: effectiveRedirectTo } : undefined,
   })
 
   if (magicLinkRes.error || !magicLinkRes.data?.user || !magicLinkRes.data?.properties?.action_link) {
@@ -1172,10 +1178,28 @@ async function generateInviteLinkForEmployee(params: {
     return { ok: false, error: 'A user with this email address is already registered and active.' }
   }
 
+  try {
+    await admin.auth.admin.updateUserById(existingUser.id, {
+      user_metadata: { full_name: fullName, department, role },
+    })
+  } catch (metaErr) {
+    console.warn(`[invite:metadata] failed updating user_metadata for ${existingUser.id}:`, metaErr)
+  }
+
+  const actionLink = buildDirectAppInviteLink({
+    appOrigin: cleanOrigin || undefined,
+    hashedToken: magicLinkRes.data.properties.hashed_token,
+    verificationType: magicLinkRes.data.properties.verification_type || 'magiclink',
+    fallbackActionLink: magicLinkRes.data.properties.action_link,
+  })
+  if (!actionLink) {
+    return { ok: false, error: 'Generated re-invite link was invalid.' }
+  }
+
   return {
     ok: true,
     userId: existingUser.id,
-    actionLink: magicLinkRes.data.properties.action_link,
+    actionLink,
     createdNewUser: false,
   }
 }
@@ -1187,9 +1211,10 @@ async function createAndSendInviteViaResend(params: {
   fullName: string
   department: string
   role: string
+  appOrigin?: string
   redirectTo?: string
 }): Promise<{ ok: true; userId: string; messageId?: string } | { ok: false; error: string }> {
-  const { admin, resendConfig, email, fullName, department, role, redirectTo } = params
+  const { admin, resendConfig, email, fullName, department, role, appOrigin, redirectTo } = params
 
   const reservedDomain = isReservedRecipientDomain(email)
   if (reservedDomain) {
@@ -1205,11 +1230,13 @@ async function createAndSendInviteViaResend(params: {
     fullName,
     department,
     role,
+    appOrigin,
     redirectTo,
   })
   if (!linkResult.ok) return linkResult
 
   const resolvedSender = await resolveResendSender(resendConfig.apiKey, resendConfig.from)
+  const cleanWebsite = sanitizePublicOrigin(appOrigin)
   let payload = buildInviteEmailPayload({
     from: resolvedSender.from,
     organizationName: resendConfig.organizationName,
@@ -1218,6 +1245,7 @@ async function createAndSendInviteViaResend(params: {
     department,
     role,
     actionLink: linkResult.actionLink,
+    websiteUrl: cleanWebsite || undefined,
   })
 
   let sendResult = await sendSingleResendEmail(resendConfig.apiKey, payload, resendConfig.from)
@@ -1242,11 +1270,10 @@ async function createAndSendInviteViaResend(params: {
 
   const { error: profileErr } = await admin
     .from('profiles')
-    .update({ role, full_name: fullName, department })
-    .eq('id', linkResult.userId)
+    .upsert({ id: linkResult.userId, role, full_name: fullName, department }, { onConflict: 'id' })
 
   if (profileErr) {
-    console.warn(`[invite:profile] profile update failed user=${linkResult.userId}: ${profileErr.message}`)
+    console.warn(`[invite:profile] profile upsert failed user=${linkResult.userId}: ${profileErr.message}`)
   }
 
   return { ok: true, userId: linkResult.userId, messageId: sendResult.messageId }
@@ -1277,7 +1304,8 @@ async function handleAdminInviteEmployees(req: Request, res: Response) {
     return
   }
 
-  const redirectTo = resolvePublicRedirectUrl(req)
+  const appOrigin = resolvePublicAppOrigin(req)
+  const redirectTo = `${appOrigin}/accept-invite`
   const resolvedSender = await resolveResendSender(resendConfig.apiKey, resendConfig.from)
   const results: Array<{ email: string; success: boolean; provider?: string; messageId?: string; error?: string }> =
     Array.from({ length: rows.length })
@@ -1332,6 +1360,7 @@ async function handleAdminInviteEmployees(req: Request, res: Response) {
       fullName,
       department,
       role,
+      appOrigin,
       redirectTo,
     })
 
@@ -1356,6 +1385,7 @@ async function handleAdminInviteEmployees(req: Request, res: Response) {
         department,
         role,
         actionLink: linkRes.actionLink,
+        websiteUrl: appOrigin,
       }),
     })
   }
@@ -1375,10 +1405,9 @@ async function handleAdminInviteEmployees(req: Request, res: Response) {
       if (outcome.ok) {
         const { error: profileErr } = await admin
           .from('profiles')
-          .update({ role: item.role, full_name: item.fullName, department: item.department })
-          .eq('id', item.userId)
+          .upsert({ id: item.userId, role: item.role, full_name: item.fullName, department: item.department }, { onConflict: 'id' })
         if (profileErr) {
-          console.warn(`[invite:profile] profile update failed user=${item.userId}: ${profileErr.message}`)
+          console.warn(`[invite:profile] profile upsert failed user=${item.userId}: ${profileErr.message}`)
         }
         results[item.rowIndex] = {
           email: item.email,
@@ -1448,7 +1477,8 @@ async function handleAdminManageEmployee(req: Request, res: Response) {
       return
     }
 
-    const redirectTo = resolvePublicRedirectUrl(req)
+    const appOrigin = resolvePublicAppOrigin(req)
+    const redirectTo = `${appOrigin}/accept-invite`
     const outcome = await createAndSendInviteViaResend({
       admin: db,
       resendConfig,
@@ -1456,6 +1486,7 @@ async function handleAdminManageEmployee(req: Request, res: Response) {
       fullName,
       department,
       role,
+      appOrigin,
       redirectTo,
     })
 

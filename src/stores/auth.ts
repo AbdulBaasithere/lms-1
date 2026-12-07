@@ -23,9 +23,15 @@ export const useAuthStore = defineStore('auth', () => {
           loading.value = false
           return
         }
-        const { data, error } = await supabase.from('profiles').select('*').eq('id', userId).single()
-        if (error) {
-          console.error('Failed to load profile', error)
+        let { data, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle()
+        if (!error && !data) {
+          await new Promise((r) => setTimeout(r, 300))
+          const retry = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle()
+          data = retry.data
+          error = retry.error
+        }
+        if (error || !data) {
+          if (error) console.error('Failed to load profile', error)
           profile.value = null
         } else if (data.is_active === false) {
           // Deactivated while still holding a valid session — end it.
