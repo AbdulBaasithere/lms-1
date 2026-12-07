@@ -13,6 +13,7 @@ import PracticeQuiz from '@/components/PracticeQuiz.vue'
 import CertificateModal from '@/components/CertificateModal.vue'
 import { buildCertificateData, type CertificateData } from '@/lib/certificate'
 import { recordLearningActivity } from '@/lib/monitoring'
+import { enterElementFullscreen, exitDocumentFullscreen, getActiveFullscreenElement } from '@/lib/videoFullscreen'
 import type { Module, VideoCompletion } from '@/lib/database.types'
 
 // Real watch-time tracking via the YouTube IFrame Player API: the furthest point actually
@@ -44,6 +45,7 @@ const completed = ref(false)
 const ccOn = ref(false)
 const ccLang = ref('en')
 
+const videoStageEl = ref<HTMLDivElement | null>(null)
 const playerEl = ref<HTMLDivElement | null>(null)
 const player = ref<YTPlayer | null>(null)
 const htmlVideoEl = ref<HTMLVideoElement | null>(null)
@@ -52,6 +54,9 @@ const currentTime = ref(0)
 const ytDuration = ref(0)
 const htmlDuration = ref(0)
 const isPlaying = ref(false)
+const isNativeFullscreen = ref(false)
+const isPseudoFullscreen = ref(false)
+const isFullscreen = computed(() => isNativeFullscreen.value || isPseudoFullscreen.value)
 let pollTimer: ReturnType<typeof setInterval> | undefined
 let saveTimer: ReturnType<typeof setInterval> | undefined
 let lastProgressEventAt = 0
@@ -141,7 +146,37 @@ onMounted(async () => {
     activeTab.value = 'document'
   }
   window.addEventListener('keydown', onKeydown)
+  document.addEventListener('fullscreenchange', onFullscreenChange)
+  document.addEventListener('webkitfullscreenchange', onFullscreenChange)
 })
+
+function onFullscreenChange() {
+  const active = getActiveFullscreenElement(document)
+  isNativeFullscreen.value = !!active && active === videoStageEl.value
+  if (isNativeFullscreen.value) {
+    isPseudoFullscreen.value = false
+  }
+}
+
+async function toggleFullscreen() {
+  if (!activeVideoKind.value) return
+  if (isFullscreen.value) {
+    await exitFullscreenIfActive()
+    return
+  }
+  const mode = await enterElementFullscreen(videoStageEl.value)
+  if (mode === 'pseudo') {
+    isPseudoFullscreen.value = true
+  } else {
+    isNativeFullscreen.value = true
+  }
+}
+
+async function exitFullscreenIfActive() {
+  isPseudoFullscreen.value = false
+  isNativeFullscreen.value = false
+  await exitDocumentFullscreen(document)
+}
 
 function onKeydown(e: KeyboardEvent) {
   const tag = (e.target as HTMLElement)?.tagName
@@ -149,6 +184,11 @@ function onKeydown(e: KeyboardEvent) {
   if (e.key === 'ArrowLeft' || e.key === 'j') {
     e.preventDefault()
     rewindVideo(10)
+  } else if ((e.key === 'f' || e.key === 'F') && activeVideoKind.value) {
+    e.preventDefault()
+    void toggleFullscreen()
+  } else if (e.key === 'Escape' && isPseudoFullscreen.value) {
+    isPseudoFullscreen.value = false
   }
 }
 
@@ -179,6 +219,9 @@ function goLesson(l: Module | null | undefined) {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  document.removeEventListener('fullscreenchange', onFullscreenChange)
+  document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
+  void exitFullscreenIfActive()
   stopTimers()
   void saveProgress()
   htmlVideoEl.value?.pause()
@@ -187,6 +230,9 @@ onBeforeUnmount(() => {
 
 function switchTab(nextTab: 'youtube' | 'uploaded_video' | 'document') {
   if (activeTab.value === nextTab) return
+  if (nextTab === 'document' && isFullscreen.value) {
+    void exitFullscreenIfActive()
+  }
   player.value?.pauseVideo()
   htmlVideoEl.value?.pause()
   isPlaying.value = false
@@ -582,38 +628,136 @@ watch([ccOn, ccLang], applyCaptions)
           </div>
 
           <div
-            v-if="hasYoutube"
-            v-show="activeVideoKind === 'youtube'"
-            class="video-box"
+            v-show="activeVideoKind"
+            ref="videoStageEl"
+            class="video-stage"
+            :class="{ 'is-fullscreen': isFullscreen, 'pseudo-fullscreen': isPseudoFullscreen }"
           >
-            <div ref="playerEl" style="width: 100%; height: 100%" />
-            <div class="video-cover" :class="{ paused: !isPlaying }" @click="togglePlayback">
-              <span v-if="!isPlaying" class="video-cover-play">▶</span>
+            <div v-if="isFullscreen" class="stage-fs-topbar">
+              <span class="stage-fs-title">{{ module_.title }}</span>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm stage-fs-exit"
+                aria-label="Exit full screen"
+                @click="toggleFullscreen"
+              >
+                ✕ Exit full screen
+              </button>
             </div>
-          </div>
 
-          <div
-            v-if="hasUploadedVideo"
-            v-show="activeVideoKind === 'uploaded_video'"
-            class="video-box"
-          >
-            <video
-              ref="htmlVideoEl"
-              :src="module_.video_url!"
-              playsinline
-              preload="metadata"
-              disablepictureinpicture
-              controlslist="nodownload noplaybackrate"
-              style="width: 100%; height: 100%; display: block; object-fit: contain; background: #000"
-              @contextmenu.prevent
-              @loadedmetadata="onHtmlVideoMetadata"
-              @play="onHtmlVideoPlay"
-              @pause="onHtmlVideoPause"
-              @seeking="onHtmlVideoSeeking"
-              @ended="onHtmlVideoEnded"
-            />
-            <div class="video-cover" :class="{ paused: !isPlaying }" @click="togglePlayback">
-              <span v-if="!isPlaying" class="video-cover-play">▶</span>
+            <div
+              v-if="hasYoutube"
+              v-show="activeVideoKind === 'youtube'"
+              class="video-box"
+            >
+              <div ref="playerEl" style="width: 100%; height: 100%" />
+              <div class="video-cover" :class="{ paused: !isPlaying }" @click="togglePlayback">
+                <span v-if="!isPlaying" class="video-cover-play">▶</span>
+                <button
+                  type="button"
+                  class="video-fs-fab"
+                  :title="isFullscreen ? 'Exit full screen (F)' : 'Full screen (F)'"
+                  :aria-label="isFullscreen ? 'Exit full screen' : 'Full screen'"
+                  @click.stop="toggleFullscreen"
+                >
+                  {{ isFullscreen ? '✕' : '⛶' }}
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-if="hasUploadedVideo"
+              v-show="activeVideoKind === 'uploaded_video'"
+              class="video-box"
+            >
+              <video
+                ref="htmlVideoEl"
+                :src="module_.video_url!"
+                playsinline
+                preload="metadata"
+                disablepictureinpicture
+                controlslist="nodownload noplaybackrate"
+                style="width: 100%; height: 100%; display: block; object-fit: contain; background: #000"
+                @contextmenu.prevent
+                @loadedmetadata="onHtmlVideoMetadata"
+                @play="onHtmlVideoPlay"
+                @pause="onHtmlVideoPause"
+                @seeking="onHtmlVideoSeeking"
+                @ended="onHtmlVideoEnded"
+              />
+              <div class="video-cover" :class="{ paused: !isPlaying }" @click="togglePlayback">
+                <span v-if="!isPlaying" class="video-cover-play">▶</span>
+                <button
+                  type="button"
+                  class="video-fs-fab"
+                  :title="isFullscreen ? 'Exit full screen (F)' : 'Full screen (F)'"
+                  :aria-label="isFullscreen ? 'Exit full screen' : 'Full screen'"
+                  @click.stop="toggleFullscreen"
+                >
+                  {{ isFullscreen ? '✕' : '⛶' }}
+                </button>
+              </div>
+            </div>
+
+            <div class="stage-controls-wrap">
+              <div v-if="activeVideoKind" class="row wrap" style="margin-top: 12px; gap: 8px; align-items: center">
+                <button class="btn btn-primary btn-sm" @click="togglePlayback">{{ isPlaying ? '⏸ Pause' : '▶ Play' }}</button>
+                <button class="btn btn-ghost btn-sm" title="Rewind 10 seconds" @click="rewindVideo(10)">⏪ 10s</button>
+                <button class="btn btn-ghost btn-sm" title="Rewind 30 seconds" @click="rewindVideo(30)">⏪ 30s</button>
+                <button class="btn btn-ghost btn-sm" title="Restart video from beginning" @click="restartVideo">⟲ Start over</button>
+                <button
+                  v-if="activeVideoKind === 'youtube'"
+                  class="btn btn-ghost btn-sm"
+                  :class="{ 'btn-primary': ccOn }"
+                  title="Toggle captions"
+                  @click="ccOn = !ccOn"
+                >
+                  CC {{ ccOn ? 'on' : 'off' }}
+                </button>
+                <select v-if="activeVideoKind === 'youtube' && ccOn" v-model="ccLang" style="width: auto">
+                  <option v-for="l in CAPTION_LANGUAGES" :key="l.code" :value="l.code">{{ l.label }}</option>
+                </select>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  :title="isFullscreen ? 'Exit full screen (F)' : 'Watch in full screen (F)'"
+                  @click="toggleFullscreen"
+                >
+                  {{ isFullscreen ? '✕ Exit full screen' : '⛶ Full screen' }}
+                </button>
+                <span class="lock-note" style="margin-left: auto">🔒 Rewind enabled · Skip ahead locked</span>
+              </div>
+
+              <div v-if="activeVideoKind" style="margin-top: 12px">
+                <div class="row" style="align-items: center; gap: 10px">
+                  <span class="sub" style="font-size: 12px; font-variant-numeric: tabular-nums; min-width: 38px; text-align: right">
+                    {{ formatSeconds(currentTime) }}
+                  </span>
+                  <div
+                    class="bar video-progress-track"
+                    title="Click anywhere to jump back in video"
+                    style="cursor: pointer; flex: 1; position: relative; height: 10px; border-radius: 99px; overflow: hidden; background: rgba(255, 255, 255, 0.08)"
+                    @click="seekBackTo"
+                  >
+                    <!-- Max watched ceiling boundary -->
+                    <i
+                      style="position: absolute; left: 0; top: 0; bottom: 0; background: rgba(221, 51, 51, 0.35); pointer-events: none"
+                      :style="{ width: watchedPct + '%' }"
+                    />
+                    <!-- Current playback position -->
+                    <i
+                      style="position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); pointer-events: none"
+                      :style="{ width: currentPct + '%' }"
+                    />
+                  </div>
+                  <span class="sub" style="font-size: 12px; font-variant-numeric: tabular-nums; min-width: 38px">
+                    {{ formatSeconds(duration) }}
+                  </span>
+                </div>
+                <p v-if="!completed && !isFullscreen" class="hint" style="margin-top: 4px">
+                  You can freely rewind or jump back to review. Skipping ahead is locked until watched. Completes automatically at 95%.
+                </p>
+              </div>
             </div>
           </div>
 
@@ -624,57 +768,6 @@ watch([ccOn, ccLang], applyCaptions)
             />
           </div>
           <div v-if="!hasVideo && !hasDocument" class="video-box video-placeholder">▶ No learning material attached yet</div>
-
-          <div v-if="activeVideoKind" class="row wrap" style="margin-top: 12px; gap: 8px; align-items: center">
-            <button class="btn btn-primary btn-sm" @click="togglePlayback">{{ isPlaying ? '⏸ Pause' : '▶ Play' }}</button>
-            <button class="btn btn-ghost btn-sm" title="Rewind 10 seconds" @click="rewindVideo(10)">⏪ 10s</button>
-            <button class="btn btn-ghost btn-sm" title="Rewind 30 seconds" @click="rewindVideo(30)">⏪ 30s</button>
-            <button class="btn btn-ghost btn-sm" title="Restart video from beginning" @click="restartVideo">⟲ Start over</button>
-            <button
-              v-if="activeVideoKind === 'youtube'"
-              class="btn btn-ghost btn-sm"
-              :class="{ 'btn-primary': ccOn }"
-              title="Toggle captions"
-              @click="ccOn = !ccOn"
-            >
-              CC {{ ccOn ? 'on' : 'off' }}
-            </button>
-            <select v-if="activeVideoKind === 'youtube' && ccOn" v-model="ccLang" style="width: auto">
-              <option v-for="l in CAPTION_LANGUAGES" :key="l.code" :value="l.code">{{ l.label }}</option>
-            </select>
-            <span class="lock-note" style="margin-left: auto">🔒 Rewind enabled · Skip ahead locked</span>
-          </div>
-
-          <div v-if="activeVideoKind" style="margin-top: 12px">
-            <div class="row" style="align-items: center; gap: 10px">
-              <span class="sub" style="font-size: 12px; font-variant-numeric: tabular-nums; min-width: 38px; text-align: right">
-                {{ formatSeconds(currentTime) }}
-              </span>
-              <div
-                class="bar video-progress-track"
-                title="Click anywhere to jump back in video"
-                style="cursor: pointer; flex: 1; position: relative; height: 10px; border-radius: 99px; overflow: hidden; background: rgba(255, 255, 255, 0.08)"
-                @click="seekBackTo"
-              >
-                <!-- Max watched ceiling boundary -->
-                <i
-                  style="position: absolute; left: 0; top: 0; bottom: 0; background: rgba(221, 51, 51, 0.35); pointer-events: none"
-                  :style="{ width: watchedPct + '%' }"
-                />
-                <!-- Current playback position -->
-                <i
-                  style="position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); pointer-events: none"
-                  :style="{ width: currentPct + '%' }"
-                />
-              </div>
-              <span class="sub" style="font-size: 12px; font-variant-numeric: tabular-nums; min-width: 38px">
-                {{ formatSeconds(duration) }}
-              </span>
-            </div>
-            <p v-if="!completed" class="hint" style="margin-top: 4px">
-              You can freely rewind or jump back to review. Skipping ahead is locked until watched. Completes automatically at 95%.
-            </p>
-          </div>
 
           <div class="row wrap" style="margin-top: 16px">
             <button v-if="!completed && !hasVideo" class="btn btn-primary" @click="markCompleteManually">
@@ -749,6 +842,74 @@ watch([ccOn, ccLang], applyCaptions)
 </template>
 
 <style scoped>
+.video-stage {
+  width: 100%;
+}
+.video-stage.is-fullscreen,
+.video-stage:fullscreen,
+.video-stage:-webkit-full-screen {
+  width: 100vw;
+  height: 100vh;
+  background: #07090f;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 20px 16px;
+  box-sizing: border-box;
+}
+.video-stage.pseudo-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+}
+.stage-fs-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #f8fafc;
+  flex: none;
+}
+.stage-fs-title {
+  font-weight: 700;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stage-fs-exit {
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+}
+.video-stage.is-fullscreen .video-box {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  border-radius: 10px;
+}
+.video-stage.is-fullscreen .stage-controls-wrap {
+  flex: none;
+  background: rgba(15, 18, 28, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  padding: 10px 14px 12px;
+  color: #f8fafc;
+}
+.video-stage.is-fullscreen .stage-controls-wrap .row:first-child {
+  margin-top: 0 !important;
+}
+.video-stage.is-fullscreen .stage-controls-wrap .btn-ghost {
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+.video-stage.is-fullscreen .stage-controls-wrap .lock-note,
+.video-stage.is-fullscreen .stage-controls-wrap .sub {
+  color: #cbd5e1;
+}
 .video-box {
   position: relative;
   aspect-ratio: 16 / 9;
@@ -777,6 +938,28 @@ watch([ccOn, ccLang], applyCaptions)
   display: grid;
   place-items: center;
   font-size: 20px;
+}
+.video-fs-fab {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(10, 12, 20, 0.72);
+  color: #ffffff;
+  font-size: 16px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+.video-fs-fab:hover {
+  background: rgba(221, 51, 51, 0.9);
+  transform: scale(1.05);
 }
 .video-placeholder {
   display: grid;
