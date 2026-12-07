@@ -15,10 +15,13 @@ export interface InviteEmailParams {
   role: string
   actionLink: string
   websiteUrl?: string
+  logoUrl?: string
 }
 
 export const RESEND_MAX_BATCH_SIZE = 100
 export const DEFAULT_LMS_PUBLIC_URL = 'https://lmscaptain.netlify.app'
+export const COMPANY_LOGO_PATH = '/assets/aistudio/captain-logo_d6af1701.png'
+export const DEFAULT_COMPANY_LOGO_URL = `${DEFAULT_LMS_PUBLIC_URL}${COMPANY_LOGO_PATH}`
 
 const RESERVED_RECIPIENT_DOMAINS = new Set([
   'example.com',
@@ -274,6 +277,14 @@ export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailO
   const safeActionUrl = sanitizeHttpUrl(params.actionLink)
   const safeLinkHtml = escapeHtmlForEmail(safeActionUrl)
   const cleanWebsite = sanitizePublicOrigin(params.websiteUrl)
+  const explicitLogo = sanitizeHttpUrl(params.logoUrl || '')
+  const resolvedLogoUrl =
+    explicitLogo && !isEphemeralPreviewOrigin(explicitLogo)
+      ? explicitLogo
+      : cleanWebsite && !isEphemeralPreviewOrigin(cleanWebsite)
+        ? `${cleanWebsite}${COMPANY_LOGO_PATH}`
+        : DEFAULT_COMPANY_LOGO_URL
+  const safeLogoUrl = escapeHtmlForEmail(resolvedLogoUrl)
   const websiteLineHtml = cleanWebsite
     ? `<p style="margin: 14px 0 0; font-size: 12.5px; color: #64748b;">Portal: <a href="${escapeHtmlForEmail(`${cleanWebsite}/`)}" style="color: #2f5be8;">${escapeHtmlForEmail(`${cleanWebsite}/`)}</a></p>`
     : ''
@@ -281,8 +292,17 @@ export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailO
   const subject = `You're invited to ${params.organizationName}`
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #172033; line-height: 1.55;">
-      <div style="background: #0f1b33; color: #ffffff; padding: 18px 22px; border-radius: 12px 12px 0 0;">
-        <strong style="font-size: 16px; letter-spacing: 0.2px;">${safeOrg}</strong>
+      <div style="background: #0f1b33; color: #ffffff; padding: 16px 22px; border-radius: 12px 12px 0 0;">
+        <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+          <tr>
+            <td style="background-color: #ffffff; border-radius: 8px; padding: 5px 9px; vertical-align: middle;">
+              <img src="${safeLogoUrl}" alt="${safeOrg} Logo" height="28" style="display: block; height: 28px; width: auto; border: 0; outline: none; text-decoration: none;" />
+            </td>
+            <td style="padding-left: 12px; vertical-align: middle;">
+              <strong style="font-size: 16px; letter-spacing: 0.2px; color: #ffffff;">${safeOrg}</strong>
+            </td>
+          </tr>
+        </table>
       </div>
       <div style="border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 12px 12px; padding: 24px; background: #ffffff;">
         <h2 style="margin: 0 0 12px; font-size: 20px; color: #0f1b33;">Welcome, ${safeName}</h2>

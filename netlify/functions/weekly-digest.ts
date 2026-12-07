@@ -58,7 +58,28 @@ export default async () => {
     const scoped = recipient.role === 'admin' ? summaries : summaries.filter((s) => s.department === recipient.department)
     const subject =
       recipient.role === 'admin' ? 'Captain LMS — Weekly Digest (Company-wide)' : `Captain LMS — Weekly Digest (${recipient.department})`
-    const html = `<h2>Hi ${recipient.full_name.split(' ')[0]},</h2><p>Here's this week's training summary:</p>${renderSummaryHtml(scoped)}`
+    const firstName = recipient.full_name.split(' ')[0] || 'there'
+    const logoUrl = `${(process.env.LMS_PUBLIC_URL || 'https://lmscaptain.netlify.app').replace(/\/+$/, '')}/assets/aistudio/captain-logo_d6af1701.png`
+    const html = `
+      <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:600px;margin:0 auto;padding:24px;color:#172033;line-height:1.55;">
+        <div style="background:#0f172a;color:#ffffff;padding:16px 22px;border-radius:12px 12px 0 0;border-bottom:4px solid #dd3333;">
+          <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+            <tr>
+              <td style="background-color:#ffffff;border-radius:8px;padding:5px 9px;vertical-align:middle;">
+                <img src="${logoUrl}" alt="Captain LMS Logo" height="28" style="display:block;height:28px;width:auto;border:0;outline:none;text-decoration:none;" />
+              </td>
+              <td style="padding-left:12px;vertical-align:middle;">
+                <strong style="font-size:16px;color:#ffffff;">Captain LMS</strong>
+              </td>
+            </tr>
+          </table>
+        </div>
+        <div style="border:1px solid #e2e8f0;border-top:none;border-radius:0 0 12px 12px;padding:22px;background:#ffffff;">
+          <h2 style="margin:0 0 10px;">Hi ${firstName},</h2>
+          <p style="margin:0 0 14px;">Here's this week's training summary:</p>
+          ${renderSummaryHtml(scoped)}
+        </div>
+      </div>`.trim()
 
     await sendEmail(email, subject, html)
     sentCount += 1

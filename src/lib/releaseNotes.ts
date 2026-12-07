@@ -8,6 +8,19 @@ export interface ReleaseNote {
 // Newest first. Add a new entry here whenever APP_VERSION is bumped in version.ts.
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: 'v5.3',
+    date: '2026-12-07',
+    title: 'Monitoring Sender & CC/BCC Controls, Portal URL Sync, Course Visibility & Academy Downloads',
+    changes: [
+      'Monitoring Sender & Flexible CC/BCC Options — Updated the default monitoring sender email to uae.mis1@captainandcompany.ae (automatically overriding unverified legacy domains) across Admin settings and the course-notification-monitor Edge Function. Added selectable CC, BCC, or no-copy modes plus optional additional BCC addresses in automated rules, an optional CC/BCC toggle on verification test emails, and BCC visibility in delivery history.',
+      'Production Portal Link & Configurable Invite URLs — Standardized bulk invite links, password setup redirects, and monitoring email CTA links to https://lmscaptain.netlify.app/, backed by configurable VITE_APP_URL and LMS_PUBLIC_URL environment variables.',
+      'Admin-Created Courses Catalog Visibility — Ensured all published courses created in the Admin section appear reliably across the employee Course Catalog and Player (including newly created courses and custom categories).',
+      'Academy Tutorial Video Downloads — Added direct video download buttons inside Admin → Academy Tutorials for uploaded and direct-hosted tutorial media.',
+      'Typography Update — Applied Rockwell Extra Bold consistently across headings throughout the LMS.',
+      'Bulk Invite & AI Quiz Endpoint Reliability — Improved bulk employee invite link delivery and server configuration diagnostics, and resolved runtime invocation errors in the AI question generator endpoint.',
+    ],
+  },
+  {
     version: 'v5.2',
     date: '2026-11-27',
     title: 'Obsidian & Crimson Theme Refresh, Academy Placement & Resend Bulk Import Upgrade',

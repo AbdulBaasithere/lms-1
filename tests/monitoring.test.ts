@@ -10,7 +10,11 @@ import {
   type EnrolmentRecord,
   type MonitoringSettings,
 } from '../supabase/functions/course-notification-monitor/monitor-logic.ts'
-import { renderCourseNotificationEmail } from '../supabase/functions/course-notification-monitor/email-templates.ts'
+import {
+  DEFAULT_PUBLIC_COMPANY_LOGO_URL,
+  renderCourseNotificationEmail,
+  resolveCompanyLogoUrl,
+} from '../supabase/functions/course-notification-monitor/email-templates.ts'
 import { resolveEffectiveFromHeader } from '../supabase/functions/course-notification-monitor/email-providers.ts'
 import {
   DEFAULT_LMS_BASE_URL,
@@ -352,5 +356,40 @@ test('12. parseEmailList splits comma/semicolon lists, normalizes case, deduplic
   ])
   assert.deepEqual(parsed, ['hr@captainandcompany.ae', 'mgr@captainandcompany.ae'])
 })
+
+test('13. Monitoring & test emails embed the Captain company logo with safe public URL fallback', () => {
+  assert.equal(
+    DEFAULT_PUBLIC_COMPANY_LOGO_URL,
+    'https://lmscaptain.netlify.app/assets/aistudio/captain-logo_d6af1701.png',
+  )
+  assert.equal(
+    resolveCompanyLogoUrl(['http://localhost:3000/app/catalog']),
+    'https://lmscaptain.netlify.app/assets/aistudio/captain-logo_d6af1701.png',
+  )
+  assert.equal(
+    resolveCompanyLogoUrl(['https://lmscaptain.netlify.app/app/catalog']),
+    'https://lmscaptain.netlify.app/assets/aistudio/captain-logo_d6af1701.png',
+  )
+
+  for (const type of ['manual_test', 'course_start', 'inactivity_7d', 'deadline_reminder', 'course_overdue'] as const) {
+    const rendered = renderCourseNotificationEmail({
+      notificationType: type,
+      employeeName: 'Amina Al Mansoor',
+      department: 'Operations',
+      courseName: 'Safety Basics',
+      progressPct: 45,
+      lastActivityIso: '2026-12-01T10:00:00Z',
+      deadlineDate: '2026-12-15',
+      courseUrl: 'https://lmscaptain.netlify.app/app/catalog',
+    })
+    assert.match(
+      rendered.html,
+      /<img[^>]+src="https:\/\/lmscaptain\.netlify\.app\/assets\/aistudio\/captain-logo_d6af1701\.png"/,
+      `Expected company logo img tag in ${type} email`,
+    )
+    assert.match(rendered.html, /alt="Captain LMS Logo"/)
+  }
+})
+
 
 

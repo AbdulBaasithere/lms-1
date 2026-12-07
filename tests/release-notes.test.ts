@@ -6,7 +6,7 @@ import { APP_VERSION } from '../src/lib/version'
 test('latest release note matches APP_VERSION', () => {
   assert.ok(RELEASE_NOTES.length > 0, 'RELEASE_NOTES should not be empty')
   assert.equal(RELEASE_NOTES[0].version, APP_VERSION)
-  assert.equal(RELEASE_NOTES[0].version, 'v5.2')
+  assert.equal(RELEASE_NOTES[0].version, 'v5.3')
 })
 
 test('all release notes have unique versions, valid ISO dates, and non-empty changes', () => {
@@ -23,8 +23,22 @@ test('all release notes have unique versions, valid ISO dates, and non-empty cha
   }
 })
 
+test('v5.3 release notes cover monitoring sender/CC/BCC, portal URL, course visibility, academy downloads, and typography', () => {
+  const latest = RELEASE_NOTES[0]
+  assert.equal(latest.version, 'v5.3')
+  const joined = latest.changes.join(' ').toLowerCase()
+  assert.match(joined, /uae\.mis1@captainandcompany\.ae/)
+  assert.match(joined, /cc.*bcc|bcc/)
+  assert.match(joined, /https:\/\/lmscaptain\.netlify\.app\//)
+  assert.match(joined, /course catalog|published courses/)
+  assert.match(joined, /academy.*download|video download/)
+  assert.match(joined, /rockwell extra bold/)
+})
+
 test('v5.2 release notes cover recent design, academy navigation, and Resend bulk-invite upgrades', () => {
-  const joined = RELEASE_NOTES[0].changes.join(' ').toLowerCase()
+  const v52 = RELEASE_NOTES.find((r) => r.version === 'v5.2')
+  assert.ok(v52, 'v5.2 release note should remain in history')
+  const joined = v52.changes.join(' ').toLowerCase()
   assert.match(joined, /obsidian|crimson|design refresh/)
   assert.match(joined, /academy tutorials/)
   assert.match(joined, /resend batch api|bulk employee csv import/)

@@ -142,6 +142,10 @@ test('buildInviteEmailPayload escapes HTML and sanitizes actionLink URLs', () =>
   assert.ok(!payload.html.includes('<script>'))
   assert.ok(payload.html.includes('&lt;script&gt;'))
   assert.ok(payload.html.includes('https://project.supabase.co/auth/v1/verify?token=abc&amp;type=invite'))
+  assert.match(
+    payload.html,
+    /<img[^>]+src="https:\/\/lmscaptain\.netlify\.app\/assets\/aistudio\/captain-logo_d6af1701\.png"/,
+  )
   assert.equal(sanitizeHttpUrl('javascript:alert(1)'), '')
 })
 

@@ -10,10 +10,57 @@ export interface EmailTemplateContext {
   lastActivityIso: string | null
   deadlineDate: string | null
   courseUrl: string
+  logoUrl?: string
   organizationName?: string
   daysInactive?: number
   daysRemaining?: number
   daysOverdue?: number
+}
+
+export const COMPANY_LOGO_PATH = '/assets/aistudio/captain-logo_d6af1701.png'
+export const DEFAULT_PUBLIC_COMPANY_LOGO_URL = `https://lmscaptain.netlify.app${COMPANY_LOGO_PATH}`
+
+const NON_PUBLIC_LOGO_HOSTS = new Set([
+  'localhost',
+  '127.0.0.1',
+  '0.0.0.0',
+  'yourcompany.com',
+  'lms.yourcompany.com',
+  'example.com',
+])
+
+export function resolveCompanyLogoUrl(
+  candidateUrls: Array<string | null | undefined> = [],
+  explicitLogoUrl?: string | null,
+): string {
+  const direct = (explicitLogoUrl ?? '').trim()
+  if (direct) {
+    try {
+      const parsed = new URL(direct)
+      const host = parsed.hostname.toLowerCase()
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !NON_PUBLIC_LOGO_HOSTS.has(host) && !host.endsWith('.run.app')) {
+        return parsed.toString()
+      }
+    } catch {
+      // Fall through to origin candidates
+    }
+  }
+
+  for (const raw of candidateUrls) {
+    const trimmed = (raw ?? '').trim()
+    if (!trimmed) continue
+    try {
+      const parsed = new URL(trimmed)
+      const host = parsed.hostname.toLowerCase()
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !NON_PUBLIC_LOGO_HOSTS.has(host) && !host.endsWith('.run.app')) {
+        return `${parsed.origin}${COMPANY_LOGO_PATH}`
+      }
+    } catch {
+      // Ignore malformed candidate URL
+    }
+  }
+
+  return DEFAULT_PUBLIC_COMPANY_LOGO_URL
 }
 
 export interface RenderedEmail {
@@ -60,6 +107,7 @@ function formatLastActivity(iso: string | null): string {
 
 export function renderCourseNotificationEmail(ctx: EmailTemplateContext): RenderedEmail {
   const org = ctx.organizationName || 'Captain LMS'
+  const logoUrl = resolveCompanyLogoUrl([ctx.courseUrl], ctx.logoUrl)
   const firstName = ctx.employeeName.split(' ')[0] || ctx.employeeName
   const progress = Math.max(0, Math.min(100, Math.round(ctx.progressPct)))
   const lastActivityStr = formatLastActivity(ctx.lastActivityIso)
@@ -167,14 +215,22 @@ export function renderCourseNotificationEmail(ctx: EmailTemplateContext): Render
         <table role="presentation" width="600" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;width:100%;background-color:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e5e7eb;box-shadow:0 4px 16px rgba(15,23,42,0.06);">
           <!-- Header -->
           <tr>
-            <td style="background-color:#0f172a;padding:24px 28px;border-bottom:4px solid ${accentColor};">
+            <td style="background-color:#0f172a;padding:20px 28px;border-bottom:4px solid ${accentColor};">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                 <tr>
-                  <td>
-                    <span style="display:inline-block;background-color:${accentColor};color:#ffffff;font-weight:800;font-size:14px;width:28px;height:28px;line-height:28px;text-align:center;border-radius:7px;vertical-align:middle;margin-right:10px;">C</span>
-                    <span style="color:#ffffff;font-weight:700;font-size:17px;vertical-align:middle;">${escapeHtml(org)}</span>
+                  <td style="vertical-align:middle;">
+                    <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                      <tr>
+                        <td style="background-color:#ffffff;border-radius:8px;padding:5px 9px;vertical-align:middle;">
+                          <img src="${escapeHtml(logoUrl)}" alt="${escapeHtml(org)} Logo" height="28" style="display:block;height:28px;width:auto;border:0;outline:none;text-decoration:none;" />
+                        </td>
+                        <td style="padding-left:12px;vertical-align:middle;">
+                          <span style="color:#ffffff;font-weight:700;font-size:17px;line-height:1.2;">${escapeHtml(org)}</span>
+                        </td>
+                      </tr>
+                    </table>
                   </td>
-                  <td align="right">
+                  <td align="right" style="vertical-align:middle;">
                     <span style="display:inline-block;background-color:${badgeBg};color:${badgeColor};font-size:11px;font-weight:700;letter-spacing:0.06em;padding:5px 10px;border-radius:999px;">
                       ${escapeHtml(badgeLabel)}
                     </span>
