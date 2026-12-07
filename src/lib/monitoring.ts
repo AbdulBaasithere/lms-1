@@ -1,6 +1,11 @@
 import { supabase } from '@/lib/supabase'
 import { isActive } from '@/lib/employees'
-import { DEFAULT_LMS_BASE_URL, resolveEffectiveLmsBaseUrl } from './lmsUrl'
+import {
+  DEFAULT_LMS_BASE_URL,
+  DEFAULT_LMS_SENDER_EMAIL,
+  resolveEffectiveLmsBaseUrl,
+  resolveEffectiveSenderEmail,
+} from './lmsUrl'
 import type {
   Course,
   CourseEnrolment,
@@ -131,8 +136,10 @@ export const DEFAULT_MONITORING_SETTINGS: NotificationSettings = {
   send_deadline_reminders: true,
   send_overdue: true,
   sender_name: 'Captain LMS Notifications',
-  sender_email: 'lms@captainandcompany.com',
+  sender_email: DEFAULT_LMS_SENDER_EMAIL,
   default_hr_email: null,
+  copy_mode: 'cc',
+  default_bcc_email: null,
   email_provider: 'resend',
   lms_base_url: DEFAULT_LMS_BASE_URL,
   updated_by: null,
@@ -349,6 +356,9 @@ export async function loadMonitoringDashboardData(): Promise<MonitoringDashboard
   const rawSettings = (settingsRes.data as NotificationSettings | null) ?? { ...DEFAULT_MONITORING_SETTINGS }
   const settings: NotificationSettings = {
     ...rawSettings,
+    sender_email: resolveEffectiveSenderEmail(rawSettings.sender_email),
+    copy_mode: rawSettings.copy_mode ?? 'cc',
+    default_bcc_email: rawSettings.default_bcc_email ?? null,
     lms_base_url: resolveEffectiveLmsBaseUrl(rawSettings.lms_base_url),
   }
 
@@ -373,14 +383,21 @@ export async function saveNotificationSettings(
   updates: Partial<NotificationSettings>,
   updatedBy: string | undefined,
 ): Promise<{ ok: boolean; error?: string }> {
-  const { error } = await supabase
-    .from('notification_settings')
-    .upsert({
-      id: 1,
-      ...updates,
-      updated_by: updatedBy ?? null,
-      updated_at: new Date().toISOString(),
-    })
+  const payload = {
+    id: 1,
+    ...updates,
+    updated_by: updatedBy ?? null,
+    updated_at: new Date().toISOString(),
+  }
+
+  let { error } = await supabase.from('notification_settings').upsert(payload)
+  if (error && /(copy_mode|default_bcc_email)/i.test(error.message)) {
+    const { copy_mode: _cm, default_bcc_email: _db, ...legacyPayload } = payload
+    void _cm
+    void _db
+    const retry = await supabase.from('notification_settings').upsert(legacyPayload)
+    error = retry.error
+  }
 
   if (error) return { ok: false, error: error.message }
   return { ok: true }
@@ -438,13 +455,19 @@ export async function retryFailedNotification(logId: number): Promise<{ ok: bool
 
 export async function sendTestNotificationEmail(params: {
   toEmail: string
-  ccEmails: string[]
+  ccEmails?: string[]
+  bccEmails?: string[]
+  senderEmail?: string
+  senderName?: string
 }): Promise<{ ok: boolean; provider?: string; error?: string }> {
   const { data, error } = await supabase.functions.invoke('course-notification-monitor', {
     body: {
       action: 'send_test',
       to_email: params.toEmail,
-      cc_emails: params.ccEmails,
+      cc_emails: params.ccEmails ?? [],
+      bcc_emails: params.bccEmails ?? [],
+      sender_email: params.senderEmail,
+      sender_name: params.senderName,
       origin: typeof window !== 'undefined' ? window.location.origin : '',
     },
   })

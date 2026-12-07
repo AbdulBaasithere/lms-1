@@ -121,8 +121,11 @@ create table if not exists public.notification_settings (
   send_deadline_reminders boolean not null default true,
   send_overdue boolean not null default true,
   sender_name text not null default 'Captain LMS Notifications',
-  sender_email text not null default 'lms@captainandcompany.com',
+  sender_email text not null default 'uae.mis1@captainandcompany.ae',
   default_hr_email text,
+  copy_mode text not null default 'cc'
+    check (copy_mode in ('cc', 'bcc', 'none')),
+  default_bcc_email text,
   email_provider text not null default 'resend'
     check (email_provider in ('resend', 'smtp', 'm365', 'google_workspace')),
   lms_base_url text not null default 'https://lmscaptain.netlify.app/',
@@ -134,7 +137,7 @@ insert into public.notification_settings (id)
 values (1)
 on conflict (id) do nothing;
 
--- 6. email_notification_logs — delivery history, CC recipients, status & idempotency enforcement
+-- 6. email_notification_logs — delivery history, CC/BCC recipients, status & idempotency enforcement
 create table if not exists public.email_notification_logs (
   id bigint generated always as identity primary key,
   user_id uuid not null references public.profiles(id) on delete cascade,
@@ -145,6 +148,7 @@ create table if not exists public.email_notification_logs (
   idempotency_key text not null unique,
   to_email text not null,
   cc_emails text[] not null default '{}',
+  bcc_emails text[] not null default '{}',
   subject text not null,
   html_body text,
   provider text,

@@ -187,6 +187,9 @@ function fmtDate(iso: string | null) {
               <td class="sub">
                 <div>TO: {{ l.to_email }}</div>
                 <div v-if="l.cc_emails?.length">CC: {{ l.cc_emails.join(', ') }}</div>
+                <div v-if="l.bcc_emails?.length || (Array.isArray(l.metadata?.bcc_emails) && l.metadata.bcc_emails.length)">
+                  BCC: {{ (l.bcc_emails?.length ? l.bcc_emails : (l.metadata.bcc_emails as string[])).join(', ') }}
+                </div>
               </td>
               <td :class="l.status === 'sent' ? 'ok-txt' : l.status === 'failed' ? 'danger-txt' : 'sub'">
                 {{ l.status.toUpperCase() }}

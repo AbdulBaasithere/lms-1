@@ -23,6 +23,8 @@ export interface EnrolmentRecord {
   reminders_stopped: boolean
 }
 
+export type RecipientCopyMode = 'cc' | 'bcc' | 'none'
+
 export interface MonitoringSettings {
   enabled: boolean
   inactivity_days: number
@@ -32,6 +34,8 @@ export interface MonitoringSettings {
   send_deadline_reminders: boolean
   send_overdue: boolean
   default_hr_email: string | null
+  copy_mode?: RecipientCopyMode
+  default_bcc_email?: string | null
 }
 
 export interface PendingNotificationAction {
@@ -181,9 +185,34 @@ export function evaluateEnrolment(
   return actions
 }
 
+function cleanSingleEmail(v: string | null | undefined): string | null {
+  if (!v) return null
+  const trimmed = v.trim().toLowerCase()
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed) ? trimmed : null
+}
+
 /**
- * Resolves TO (employee) and CC (HR representative + reporting manager),
- * normalized, validated, and deduplicated without duplicating the TO address.
+ * Parses comma- or semicolon-separated emails into a deduplicated, normalized list.
+ */
+export function parseEmailList(
+  raw: string | string[] | null | undefined,
+  excludeEmails: string[] = [],
+): string[] {
+  const excluded = new Set(excludeEmails.map((e) => e.trim().toLowerCase()))
+  const parts = Array.isArray(raw) ? raw : (raw ?? '').split(/[,\s;]+/)
+  const out = new Set<string>()
+  for (const part of parts) {
+    const cleaned = cleanSingleEmail(part)
+    if (cleaned && !excluded.has(cleaned)) {
+      out.add(cleaned)
+    }
+  }
+  return Array.from(out)
+}
+
+/**
+ * Resolves TO (employee), CC, and BCC recipients according to copyMode ('cc' | 'bcc' | 'none'),
+ * normalized, validated, and deduplicated without duplicating TO or overlapping CC/BCC.
  */
 export function resolveNotificationRecipients(params: {
   employeeEmail: string | null | undefined
@@ -194,33 +223,53 @@ export function resolveNotificationRecipients(params: {
   profileManagerEmail?: string | null
   linkedManagerProfileEmail?: string | null
   departmentManagerEmail?: string | null
-}): { to: string | null; cc: string[] } {
-  const cleanEmail = (v: string | null | undefined): string | null => {
-    if (!v) return null
-    const trimmed = v.trim().toLowerCase()
-    return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed) ? trimmed : null
-  }
+  copyMode?: RecipientCopyMode | null
+  defaultBccEmails?: string | null
+}): { to: string | null; cc: string[]; bcc: string[] } {
+  const to = cleanSingleEmail(params.employeeEmail)
+  if (!to) return { to: null, cc: [], bcc: [] }
 
-  const to = cleanEmail(params.employeeEmail)
-  if (!to) return { to: null, cc: [] }
+  const copyMode: RecipientCopyMode = params.copyMode ?? 'cc'
 
   const hrCandidate =
-    cleanEmail(params.enrolmentHrEmail) ??
-    cleanEmail(params.profileHrEmail) ??
-    cleanEmail(params.defaultHrEmail)
+    cleanSingleEmail(params.enrolmentHrEmail) ??
+    cleanSingleEmail(params.profileHrEmail) ??
+    cleanSingleEmail(params.defaultHrEmail)
 
   const managerCandidate =
-    cleanEmail(params.enrolmentManagerEmail) ??
-    cleanEmail(params.profileManagerEmail) ??
-    cleanEmail(params.linkedManagerProfileEmail) ??
-    cleanEmail(params.departmentManagerEmail)
+    cleanSingleEmail(params.enrolmentManagerEmail) ??
+    cleanSingleEmail(params.profileManagerEmail) ??
+    cleanSingleEmail(params.linkedManagerProfileEmail) ??
+    cleanSingleEmail(params.departmentManagerEmail)
 
-  const ccSet = new Set<string>()
-  if (hrCandidate && hrCandidate !== to) ccSet.add(hrCandidate)
-  if (managerCandidate && managerCandidate !== to) ccSet.add(managerCandidate)
+  const roleCopies: string[] = []
+  const seen = new Set<string>([to])
+  if (hrCandidate && !seen.has(hrCandidate)) {
+    roleCopies.push(hrCandidate)
+    seen.add(hrCandidate)
+  }
+  if (managerCandidate && !seen.has(managerCandidate)) {
+    roleCopies.push(managerCandidate)
+    seen.add(managerCandidate)
+  }
+
+  if (copyMode === 'none') {
+    return { to, cc: [], bcc: [] }
+  }
+
+  const cc = copyMode === 'cc' ? roleCopies : []
+  const extraBcc = parseEmailList(params.defaultBccEmails, [to, ...cc])
+  const bccSet = new Set<string>()
+  if (copyMode === 'bcc') {
+    for (const addr of roleCopies) bccSet.add(addr)
+  }
+  for (const addr of extraBcc) {
+    bccSet.add(addr)
+  }
 
   return {
     to,
-    cc: Array.from(ccSet),
+    cc,
+    bcc: Array.from(bccSet),
   }
 }

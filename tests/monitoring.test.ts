@@ -5,12 +5,19 @@ import {
   elapsedDaysSince,
   evaluateEnrolment,
   isEnrolmentCompleted,
+  parseEmailList,
   resolveNotificationRecipients,
   type EnrolmentRecord,
   type MonitoringSettings,
 } from '../supabase/functions/course-notification-monitor/monitor-logic.ts'
 import { renderCourseNotificationEmail } from '../supabase/functions/course-notification-monitor/email-templates.ts'
-import { DEFAULT_LMS_BASE_URL, resolveEffectiveLmsBaseUrl } from '../src/lib/lmsUrl.ts'
+import { resolveEffectiveFromHeader } from '../supabase/functions/course-notification-monitor/email-providers.ts'
+import {
+  DEFAULT_LMS_BASE_URL,
+  DEFAULT_LMS_SENDER_EMAIL,
+  resolveEffectiveLmsBaseUrl,
+  resolveEffectiveSenderEmail,
+} from '../src/lib/lmsUrl.ts'
 
 const BASE_SETTINGS: MonitoringSettings = {
   enabled: true,
@@ -260,4 +267,90 @@ test('9. resolveEffectiveLmsBaseUrl defaults to https://lmscaptain.netlify.app/ 
     'https://portal.customlms.com',
   )
 })
+
+test('10. resolveEffectiveSenderEmail & resolveEffectiveFromHeader enforce uae.mis1@captainandcompany.ae over unverified legacy domains', () => {
+  assert.equal(DEFAULT_LMS_SENDER_EMAIL, 'uae.mis1@captainandcompany.ae')
+  assert.equal(resolveEffectiveSenderEmail(''), 'uae.mis1@captainandcompany.ae')
+  assert.equal(resolveEffectiveSenderEmail('lms@captainandcompany.com'), 'uae.mis1@captainandcompany.ae')
+  assert.equal(resolveEffectiveSenderEmail('LMS@YourCompany.com'), 'uae.mis1@captainandcompany.ae')
+  assert.equal(resolveEffectiveSenderEmail('hr@captainandcompany.ae'), 'hr@captainandcompany.ae')
+
+  // Edge Function header resolution rejects legacy unverified domains even if stuck in DB or LMS_FROM_EMAIL
+  assert.equal(
+    resolveEffectiveFromHeader({
+      fromName: 'Captain LMS',
+      fromEmail: 'lms@captainandcompany.com',
+      envLmsFrom: 'Captain LMS <lms@captainandcompany.com>',
+      envDigestFrom: 'Old <noreply@yourcompany.com>',
+    }),
+    'Captain LMS <uae.mis1@captainandcompany.ae>',
+  )
+
+  assert.equal(
+    resolveEffectiveFromHeader({
+      fromName: 'Captain LMS',
+      fromEmail: 'uae.mis1@captainandcompany.ae',
+      envLmsFrom: 'Captain LMS <lms@captainandcompany.com>',
+    }),
+    'Captain LMS <uae.mis1@captainandcompany.ae>',
+  )
+
+  assert.equal(
+    resolveEffectiveFromHeader({
+      fromName: 'Training Dept',
+      fromEmail: 'training@captainandcompany.ae',
+    }),
+    'Training Dept <training@captainandcompany.ae>',
+  )
+})
+
+test('11. resolveNotificationRecipients supports CC, BCC, and none copy modes cleanly', () => {
+  // CC mode puts HR + Manager in cc and keeps optional defaultBccEmails in bcc
+  const ccMode = resolveNotificationRecipients({
+    employeeEmail: 'emp@captainandcompany.ae',
+    profileHrEmail: 'hr@captainandcompany.ae',
+    profileManagerEmail: 'mgr@captainandcompany.ae',
+    copyMode: 'cc',
+    defaultBccEmails: 'audit@captainandcompany.ae, EMP@captainandcompany.ae',
+  })
+  assert.equal(ccMode.to, 'emp@captainandcompany.ae')
+  assert.deepEqual(ccMode.cc, ['hr@captainandcompany.ae', 'mgr@captainandcompany.ae'])
+  assert.deepEqual(ccMode.bcc, ['audit@captainandcompany.ae'])
+
+  // BCC mode moves HR + Manager into bcc (alongside optional defaultBccEmails) with empty cc
+  const bccMode = resolveNotificationRecipients({
+    employeeEmail: 'emp@captainandcompany.ae',
+    profileHrEmail: 'hr@captainandcompany.ae',
+    profileManagerEmail: 'mgr@captainandcompany.ae',
+    copyMode: 'bcc',
+    defaultBccEmails: 'audit@captainandcompany.ae, hr@captainandcompany.ae',
+  })
+  assert.equal(bccMode.to, 'emp@captainandcompany.ae')
+  assert.deepEqual(bccMode.cc, [])
+  assert.deepEqual(bccMode.bcc, [
+    'hr@captainandcompany.ae',
+    'mgr@captainandcompany.ae',
+    'audit@captainandcompany.ae',
+  ])
+
+  // None mode omits HR + Manager from both cc and bcc (and returns bcc: [] unless explicit defaultBccEmails provided)
+  const noneMode = resolveNotificationRecipients({
+    employeeEmail: 'emp@captainandcompany.ae',
+    profileHrEmail: 'hr@captainandcompany.ae',
+    profileManagerEmail: 'mgr@captainandcompany.ae',
+    copyMode: 'none',
+    defaultBccEmails: 'audit@captainandcompany.ae',
+  })
+  assert.equal(noneMode.to, 'emp@captainandcompany.ae')
+  assert.deepEqual(noneMode.cc, [])
+  assert.deepEqual(noneMode.bcc, [])
+})
+
+test('12. parseEmailList splits comma/semicolon lists, normalizes case, deduplicates, and excludes TO/CC', () => {
+  const parsed = parseEmailList(' HR@CaptainAndCompany.ae ; mgr@captainandcompany.ae, hr@captainandcompany.ae, invalid, emp@captainandcompany.ae ', [
+    'emp@captainandcompany.ae',
+  ])
+  assert.deepEqual(parsed, ['hr@captainandcompany.ae', 'mgr@captainandcompany.ae'])
+})
+
 

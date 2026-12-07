@@ -1,6 +1,7 @@
 import {
   evaluateEnrolment,
   isEnrolmentCompleted,
+  parseEmailList,
   resolveNotificationRecipients,
   toUtcDateString,
   type EnrolmentRecord,
@@ -202,6 +203,37 @@ function buildCourseUrl(baseUrl: string, modules: ModuleRow[], courseId: number,
   return firstLesson ? `${cleanBase}/app/modules/${firstLesson.id}` : `${cleanBase}/app/catalog`
 }
 
+const DEFAULT_SENDER_EMAIL = 'uae.mis1@captainandcompany.ae'
+
+function resolveMonitorSenderEmail(configured: string | null | undefined): string {
+  const trimmed = (configured ?? '').trim().toLowerCase()
+  if (!trimmed || !trimmed.includes('@')) return DEFAULT_SENDER_EMAIL
+  const domain = trimmed.split('@')[1] ?? ''
+  if (
+    domain === 'captainandcompany.com' ||
+    domain === 'lms.captainandcompany.com' ||
+    domain === 'yourcompany.com' ||
+    domain === 'lms.yourcompany.com' ||
+    domain === 'example.com'
+  ) {
+    return DEFAULT_SENDER_EMAIL
+  }
+  return trimmed
+}
+
+async function insertEmailLogSafe(
+  supabaseAdmin: SupabaseAdminClient,
+  row: Record<string, unknown>,
+): Promise<SupabaseQueryResult<{ id: number }>> {
+  const first = await supabaseAdmin.from('email_notification_logs').insert(row).select('id').single<{ id: number }>()
+  if (first.error && /bcc_emails/i.test(first.error.message)) {
+    const { bcc_emails: _omit, ...legacyRow } = row
+    void _omit
+    return await supabaseAdmin.from('email_notification_logs').insert(legacyRow).select('id').single<{ id: number }>()
+  }
+  return first
+}
+
 async function sendAndRecordNotification(params: {
   supabaseAdmin: SupabaseAdminClient
   settings: SettingsRow
@@ -209,6 +241,7 @@ async function sendAndRecordNotification(params: {
   employee: ProfileRow
   employeeEmail: string | null
   cc: string[]
+  bcc?: string[]
   course: CourseRow
   courseUrl: string
   notificationType: 'course_start' | 'inactivity_7d' | 'deadline_reminder' | 'course_overdue'
@@ -218,6 +251,7 @@ async function sendAndRecordNotification(params: {
   daysOverdue?: number
 }): Promise<{ outcome: 'sent' | 'failed' | 'skipped' | 'duplicate'; error?: string }> {
   const { supabaseAdmin, settings, enrolment, employee, employeeEmail, cc, course, courseUrl } = params
+  const bcc = params.bcc ?? []
 
   if (isEnrolmentCompleted(enrolment)) {
     return { outcome: 'skipped', error: 'Course already completed; reminders stopped.' }
@@ -244,30 +278,28 @@ async function sendAndRecordNotification(params: {
   })
 
   // Reserve idempotency slot before dispatching email to prevent duplicate sends across concurrent runs
-  const { data: insertedLog, error: insertErr } = await supabaseAdmin
-    .from('email_notification_logs')
-    .insert({
-      user_id: employee.id,
-      course_id: course.id,
-      enrolment_id: enrolment.id,
-      notification_type: params.notificationType,
-      idempotency_key: params.idempotencyKey,
-      to_email: employeeEmail,
-      cc_emails: cc,
-      subject: rendered.subject,
-      html_body: rendered.html,
-      provider: settings.email_provider,
-      status: 'pending',
-      metadata: {
-        progress_pct: enrolment.progress_pct,
-        deadline_date: enrolment.deadline_date,
-        days_inactive: params.daysInactive ?? null,
-        days_remaining: params.daysRemaining ?? null,
-        days_overdue: params.daysOverdue ?? null,
-      },
-    })
-    .select('id')
-    .single<{ id: number }>()
+  const { data: insertedLog, error: insertErr } = await insertEmailLogSafe(supabaseAdmin, {
+    user_id: employee.id,
+    course_id: course.id,
+    enrolment_id: enrolment.id,
+    notification_type: params.notificationType,
+    idempotency_key: params.idempotencyKey,
+    to_email: employeeEmail,
+    cc_emails: cc,
+    bcc_emails: bcc,
+    subject: rendered.subject,
+    html_body: rendered.html,
+    provider: settings.email_provider,
+    status: 'pending',
+    metadata: {
+      progress_pct: enrolment.progress_pct,
+      deadline_date: enrolment.deadline_date,
+      days_inactive: params.daysInactive ?? null,
+      days_remaining: params.daysRemaining ?? null,
+      days_overdue: params.daysOverdue ?? null,
+      bcc_emails: bcc,
+    },
+  })
 
   if (insertErr) {
     if (insertErr.code === '23505' || insertErr.message.toLowerCase().includes('duplicate')) {
@@ -279,11 +311,12 @@ async function sendAndRecordNotification(params: {
   const dispatchResult = await dispatchEmail(settings.email_provider, {
     to: employeeEmail,
     cc,
+    bcc,
     subject: rendered.subject,
     html: rendered.html,
     text: rendered.text,
     fromName: settings.sender_name,
-    fromEmail: settings.sender_email,
+    fromEmail: resolveMonitorSenderEmail(settings.sender_email),
   })
 
   const nowIso = new Date().toISOString()
@@ -352,8 +385,10 @@ async function handleRunMonitor(
     send_deadline_reminders: true,
     send_overdue: true,
     sender_name: 'Captain LMS Notifications',
-    sender_email: 'lms@captainandcompany.com',
+    sender_email: DEFAULT_SENDER_EMAIL,
     default_hr_email: null,
+    copy_mode: 'cc',
+    default_bcc_email: null,
     email_provider: 'resend',
     lms_base_url: payload.origin ?? '',
   }
@@ -415,6 +450,8 @@ async function handleRunMonitor(
       profileManagerEmail: employee.manager_email,
       linkedManagerProfileEmail: linkedMgr?.email ?? null,
       departmentManagerEmail: deptManagerMap.get(employee.department) ?? null,
+      copyMode: settings.copy_mode ?? 'cc',
+      defaultBccEmails: settings.default_bcc_email ?? null,
     })
 
     const courseUrl = buildCourseUrl(effectiveBaseUrl, modules, course.id, employee.department)
@@ -427,6 +464,7 @@ async function handleRunMonitor(
         employee,
         employeeEmail: recipients.to,
         cc: recipients.cc,
+        bcc: recipients.bcc,
         course,
         courseUrl,
         notificationType: action.type,
@@ -505,8 +543,10 @@ async function handleCourseStarted(
     send_deadline_reminders: true,
     send_overdue: true,
     sender_name: 'Captain LMS Notifications',
-    sender_email: 'lms@captainandcompany.com',
+    sender_email: DEFAULT_SENDER_EMAIL,
     default_hr_email: null,
+    copy_mode: 'cc',
+    default_bcc_email: null,
     email_provider: 'resend',
     lms_base_url: payload.origin ?? '',
   }
@@ -535,6 +575,8 @@ async function handleCourseStarted(
     profileManagerEmail: employee.manager_email,
     linkedManagerProfileEmail: linkedManagerEmail,
     departmentManagerEmail: deptManager?.email ?? null,
+    copyMode: effectiveSettings.copy_mode ?? 'cc',
+    defaultBccEmails: effectiveSettings.default_bcc_email ?? null,
   })
 
   const modules = (modulesRes.data ?? []) as ModuleRow[]
@@ -547,6 +589,7 @@ async function handleCourseStarted(
     employee,
     employeeEmail: recipients.to,
     cc: recipients.cc,
+    bcc: recipients.bcc,
     course,
     courseUrl,
     notificationType: 'course_start',
@@ -566,6 +609,8 @@ async function handleRetryFailed(supabaseAdmin: SupabaseAdminClient, logId?: num
       notification_type: string
       to_email: string
       cc_emails: string[]
+      bcc_emails?: string[]
+      metadata?: Record<string, unknown>
       subject: string
       html_body: string | null
       status: string
@@ -576,14 +621,18 @@ async function handleRetryFailed(supabaseAdmin: SupabaseAdminClient, logId?: num
   if (!logRow) return jsonResponse({ error: 'Notification log not found.' }, 404)
   if (!settings) return jsonResponse({ error: 'Notification settings missing.' }, 400)
 
+  const metaBcc = Array.isArray(logRow.metadata?.bcc_emails) ? (logRow.metadata?.bcc_emails as string[]) : []
+  const retryBcc = (logRow.bcc_emails && logRow.bcc_emails.length ? logRow.bcc_emails : metaBcc) ?? []
+
   const result = await dispatchEmail(settings.email_provider, {
     to: logRow.to_email,
     cc: logRow.cc_emails ?? [],
+    bcc: retryBcc,
     subject: logRow.subject,
     html: logRow.html_body ?? '<p>Course notification retry</p>',
     text: logRow.subject,
     fromName: settings.sender_name,
-    fromEmail: settings.sender_email,
+    fromEmail: resolveMonitorSenderEmail(settings.sender_email),
   })
 
   const nowIso = new Date().toISOString()
@@ -626,7 +675,14 @@ async function handleRetryFailed(supabaseAdmin: SupabaseAdminClient, logId?: num
 async function handleSendTest(
   supabaseAdmin: SupabaseAdminClient,
   callerUserId: string | null,
-  payload: { to_email?: string; cc_emails?: string[]; origin?: string },
+  payload: {
+    to_email?: string
+    cc_emails?: string[]
+    bcc_emails?: string[]
+    sender_email?: string
+    sender_name?: string
+    origin?: string
+  },
 ) {
   const toEmail = payload.to_email?.trim().toLowerCase()
   if (!toEmail || !toEmail.includes('@')) {
@@ -649,14 +705,20 @@ async function handleSendTest(
     send_deadline_reminders: true,
     send_overdue: true,
     sender_name: 'Captain LMS Notifications',
-    sender_email: 'lms@captainandcompany.com',
+    sender_email: DEFAULT_SENDER_EMAIL,
     default_hr_email: null,
+    copy_mode: 'cc',
+    default_bcc_email: null,
     email_provider: 'resend',
     lms_base_url: payload.origin ?? '',
   }
 
   const baseUrl = resolveMonitorBaseUrl(effective.lms_base_url, payload.origin)
-  const cc = (payload.cc_emails ?? []).map((e) => e.trim().toLowerCase()).filter((e) => e.includes('@') && e !== toEmail)
+  const cc = parseEmailList(payload.cc_emails ?? [], [toEmail])
+  const bcc = parseEmailList(payload.bcc_emails ?? [], [toEmail, ...cc])
+  const fromEmail = resolveMonitorSenderEmail(payload.sender_email || effective.sender_email)
+  const fromName = (payload.sender_name || effective.sender_name || 'Captain LMS Notifications').trim()
+
   const rendered = renderCourseNotificationEmail({
     notificationType: 'manual_test',
     employeeName: 'Alex Mercer',
@@ -672,26 +734,29 @@ async function handleSendTest(
   const result = await dispatchEmail(effective.email_provider, {
     to: toEmail,
     cc,
+    bcc,
     subject: rendered.subject,
     html: rendered.html,
     text: rendered.text,
-    fromName: effective.sender_name,
-    fromEmail: effective.sender_email,
+    fromName,
+    fromEmail,
   })
 
   if (callerUserId) {
-    await supabaseAdmin.from('email_notification_logs').insert({
+    await insertEmailLogSafe(supabaseAdmin, {
       user_id: callerUserId,
       notification_type: 'manual_test',
       idempotency_key: `manual_test:${crypto.randomUUID()}`,
       to_email: toEmail,
       cc_emails: cc,
+      bcc_emails: bcc,
       subject: rendered.subject,
       html_body: rendered.html,
       provider: result.provider,
       provider_message_id: result.messageId ?? null,
       status: result.ok ? 'sent' : 'failed',
       error_message: result.ok ? null : (result.error ?? 'Unknown error'),
+      metadata: { bcc_emails: bcc },
       sent_at: result.ok ? new Date().toISOString() : null,
     })
   }
@@ -754,6 +819,9 @@ Deno.serve(async (req: Request) => {
     return await handleSendTest(supabaseAdmin, caller.userId, {
       to_email: typeof body.to_email === 'string' ? body.to_email : undefined,
       cc_emails: Array.isArray(body.cc_emails) ? (body.cc_emails as string[]) : undefined,
+      bcc_emails: Array.isArray(body.bcc_emails) ? (body.bcc_emails as string[]) : undefined,
+      sender_email: typeof body.sender_email === 'string' ? body.sender_email : undefined,
+      sender_name: typeof body.sender_name === 'string' ? body.sender_name : undefined,
       origin: typeof body.origin === 'string' ? body.origin : undefined,
     })
   }

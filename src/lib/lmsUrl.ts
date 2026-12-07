@@ -44,3 +44,30 @@ export function resolveEffectiveLmsBaseUrl(
 
   return DEFAULT_LMS_BASE_URL
 }
+
+export const DEFAULT_LMS_SENDER_EMAIL = 'uae.mis1@captainandcompany.ae'
+
+const LEGACY_UNVERIFIED_SENDER_DOMAINS = new Set([
+  'captainandcompany.com',
+  'lms.captainandcompany.com',
+  'yourcompany.com',
+  'lms.yourcompany.com',
+  'example.com',
+])
+
+/**
+ * Resolves the active LMS sender email. Upgrades empty values or old unverified placeholder
+ * addresses (such as lms@captainandcompany.com) to uae.mis1@captainandcompany.ae.
+ */
+export function resolveEffectiveSenderEmail(configured: string | null | undefined): string {
+  const trimmed = (configured ?? '').trim().toLowerCase()
+  if (!trimmed || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed)) {
+    return DEFAULT_LMS_SENDER_EMAIL
+  }
+  const domain = trimmed.split('@')[1] ?? ''
+  if (LEGACY_UNVERIFIED_SENDER_DOMAINS.has(domain)) {
+    return DEFAULT_LMS_SENDER_EMAIL
+  }
+  return trimmed
+}
+

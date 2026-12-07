@@ -3,6 +3,7 @@ export type EmailProviderType = 'resend' | 'smtp' | 'm365' | 'google_workspace'
 export interface SendEmailRequest {
   to: string
   cc: string[]
+  bcc?: string[]
   subject: string
   html: string
   text: string
@@ -27,9 +28,52 @@ function getEnv(key: string): string {
   return (Deno.env.get(key) ?? '').trim()
 }
 
+const DEFAULT_VERIFIED_SENDER = 'uae.mis1@captainandcompany.ae'
+
+const UNVERIFIED_LEGACY_DOMAINS = new Set([
+  'captainandcompany.com',
+  'lms.captainandcompany.com',
+  'yourcompany.com',
+  'lms.yourcompany.com',
+  'example.com',
+])
+
+function extractSenderDomain(rawHeaderOrEmail: string): string {
+  const angleMatch = rawHeaderOrEmail.match(/<([^>]+)>/)
+  const addr = (angleMatch ? angleMatch[1] : rawHeaderOrEmail).trim().toLowerCase()
+  const atIdx = addr.lastIndexOf('@')
+  return atIdx >= 0 ? addr.slice(atIdx + 1) : ''
+}
+
+function isLegacyUnverifiedSender(rawHeaderOrEmail: string): boolean {
+  const domain = extractSenderDomain(rawHeaderOrEmail)
+  return !domain || UNVERIFIED_LEGACY_DOMAINS.has(domain)
+}
+
 function formatFromHeader(name: string, email: string): string {
   const safeName = name.replace(/["<>]/g, '').trim()
   return safeName ? `${safeName} <${email}>` : email
+}
+
+export function resolveEffectiveFromHeader(params: {
+  fromName: string
+  fromEmail: string
+  envLmsFrom?: string
+  envDigestFrom?: string
+}): string {
+  const reqEmail = params.fromEmail.trim()
+  if (reqEmail && reqEmail.includes('@') && !isLegacyUnverifiedSender(reqEmail)) {
+    return formatFromHeader(params.fromName, reqEmail)
+  }
+
+  for (const candidate of [params.envLmsFrom, params.envDigestFrom]) {
+    const trimmed = (candidate ?? '').trim()
+    if (trimmed && trimmed.includes('@') && !isLegacyUnverifiedSender(trimmed)) {
+      return trimmed
+    }
+  }
+
+  return formatFromHeader(params.fromName, DEFAULT_VERIFIED_SENDER)
 }
 
 /**
@@ -41,7 +85,12 @@ async function sendViaResend(req: SendEmailRequest): Promise<SendEmailResult> {
     return { ok: false, provider: 'resend', error: 'Server secret RESEND_API_KEY is not configured.' }
   }
 
-  const from = getEnv('LMS_FROM_EMAIL') || getEnv('DIGEST_FROM') || formatFromHeader(req.fromName, req.fromEmail)
+  const from = resolveEffectiveFromHeader({
+    fromName: req.fromName,
+    fromEmail: req.fromEmail,
+    envLmsFrom: getEnv('LMS_FROM_EMAIL'),
+    envDigestFrom: getEnv('DIGEST_FROM'),
+  })
 
   const payload: Record<string, unknown> = {
     from,
@@ -52,6 +101,9 @@ async function sendViaResend(req: SendEmailRequest): Promise<SendEmailResult> {
   }
   if (req.cc.length > 0) {
     payload.cc = req.cc
+  }
+  if (req.bcc && req.bcc.length > 0) {
+    payload.bcc = req.bcc
   }
 
   const res = await fetch('https://api.resend.com/emails', {
@@ -99,8 +151,11 @@ async function sendViaSmtp(req: SendEmailRequest): Promise<SendEmailResult> {
     }
   }
 
-  const fromEmail = getEnv('LMS_FROM_EMAIL') || req.fromEmail || user
-  const from = formatFromHeader(req.fromName, fromEmail)
+  const from = resolveEffectiveFromHeader({
+    fromName: req.fromName,
+    fromEmail: req.fromEmail || user,
+    envLmsFrom: getEnv('LMS_FROM_EMAIL'),
+  })
 
   // Dynamic npm import supported natively by Supabase Edge Runtime (Deno)
   const nodemailerMod = (await import('npm:nodemailer@6.9.15')) as {
@@ -122,6 +177,7 @@ async function sendViaSmtp(req: SendEmailRequest): Promise<SendEmailResult> {
     from,
     to: req.to,
     cc: req.cc.length > 0 ? req.cc.join(', ') : undefined,
+    bcc: req.bcc && req.bcc.length > 0 ? req.bcc.join(', ') : undefined,
     subject: req.subject,
     html: req.html,
     text: req.text,
@@ -170,7 +226,7 @@ async function sendViaMicrosoft365(req: SendEmailRequest): Promise<SendEmailResu
     }
   }
 
-  const mailPayload = {
+  const mailPayload: Record<string, unknown> = {
     message: {
       subject: req.subject,
       body: {
@@ -179,6 +235,9 @@ async function sendViaMicrosoft365(req: SendEmailRequest): Promise<SendEmailResu
       },
       toRecipients: [{ emailAddress: { address: req.to } }],
       ccRecipients: req.cc.map((address) => ({ emailAddress: { address } })),
+      ...(req.bcc && req.bcc.length > 0
+        ? { bccRecipients: req.bcc.map((address) => ({ emailAddress: { address } })) }
+        : {}),
     },
     saveToSentItems: true,
   }
@@ -246,11 +305,16 @@ async function sendViaGoogleWorkspace(req: SendEmailRequest): Promise<SendEmailR
     }
   }
 
-  const fromEmail = getEnv('LMS_FROM_EMAIL') || req.fromEmail
+  const fromHeader = resolveEffectiveFromHeader({
+    fromName: req.fromName,
+    fromEmail: req.fromEmail,
+    envLmsFrom: getEnv('LMS_FROM_EMAIL'),
+  })
   const headers = [
-    `From: ${formatFromHeader(req.fromName, fromEmail)}`,
+    `From: ${fromHeader}`,
     `To: ${req.to}`,
     ...(req.cc.length > 0 ? [`Cc: ${req.cc.join(', ')}`] : []),
+    ...(req.bcc && req.bcc.length > 0 ? [`Bcc: ${req.bcc.join(', ')}`] : []),
     `Subject: =?UTF-8?B?${btoa(unescape(encodeURIComponent(req.subject)))}?=`,
     'MIME-Version: 1.0',
     'Content-Type: text/html; charset=UTF-8',

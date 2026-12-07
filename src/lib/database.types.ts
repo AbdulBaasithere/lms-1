@@ -175,6 +175,8 @@ export interface LearningActivityLog {
   created_at: string
 }
 
+export type RecipientCopyMode = 'cc' | 'bcc' | 'none'
+
 export interface NotificationSettings {
   id: number
   enabled: boolean
@@ -187,6 +189,8 @@ export interface NotificationSettings {
   sender_name: string
   sender_email: string
   default_hr_email: string | null
+  copy_mode?: RecipientCopyMode
+  default_bcc_email?: string | null
   email_provider: EmailProviderType
   lms_base_url: string
   updated_by: string | null
@@ -202,6 +206,7 @@ export interface EmailNotificationLog {
   idempotency_key: string
   to_email: string
   cc_emails: string[]
+  bcc_emails?: string[]
   subject: string
   html_body: string | null
   provider: string | null

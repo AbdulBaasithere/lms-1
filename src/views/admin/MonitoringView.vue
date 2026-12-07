@@ -15,7 +15,7 @@ import {
   type EnrichedEnrolment,
   type MonitoringDashboardData,
 } from '@/lib/monitoring'
-import { resolveEffectiveLmsBaseUrl } from '@/lib/lmsUrl'
+import { resolveEffectiveLmsBaseUrl, resolveEffectiveSenderEmail } from '@/lib/lmsUrl'
 import type { EmailProviderType, NotificationSettings } from '@/lib/database.types'
 import BaseModal from '@/components/BaseModal.vue'
 
@@ -47,7 +47,9 @@ const settingsMsg = ref<{ ok: boolean; text: string } | null>(null)
 
 // Test email state
 const testToEmail = ref('')
+const testIncludeCopies = ref(false)
 const testCcEmails = ref('')
+const testBccEmails = ref('')
 const sendingTest = ref(false)
 const testMsg = ref<{ ok: boolean; text: string } | null>(null)
 
@@ -66,6 +68,9 @@ async function load() {
   data.value = loaded
   form.value = {
     ...loaded.settings,
+    sender_email: resolveEffectiveSenderEmail(loaded.settings.sender_email),
+    copy_mode: loaded.settings.copy_mode ?? 'cc',
+    default_bcc_email: loaded.settings.default_bcc_email ?? '',
     lms_base_url: resolveEffectiveLmsBaseUrl(loaded.settings.lms_base_url),
   }
   reminderDaysInput.value = (loaded.settings.reminder_days ?? [7, 3, 1]).join(', ')
@@ -205,6 +210,12 @@ function formatShortDate(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
 }
 
+function bccOf(l: EnrichedEmailLog): string[] {
+  if (l.bcc_emails && l.bcc_emails.length) return l.bcc_emails
+  const meta = l.metadata?.bcc_emails
+  return Array.isArray(meta) ? (meta as string[]) : []
+}
+
 async function handleSync() {
   syncing.value = true
   bannerMsg.value = null
@@ -277,8 +288,10 @@ async function handleSaveSettings() {
       send_deadline_reminders: form.value.send_deadline_reminders,
       send_overdue: form.value.send_overdue,
       sender_name: form.value.sender_name.trim() || 'Captain LMS Notifications',
-      sender_email: form.value.sender_email.trim() || 'lms@captainandcompany.com',
+      sender_email: resolveEffectiveSenderEmail(form.value.sender_email),
       default_hr_email: form.value.default_hr_email?.trim() || null,
+      copy_mode: form.value.copy_mode ?? 'cc',
+      default_bcc_email: form.value.default_bcc_email?.trim() || null,
       email_provider: form.value.email_provider,
       lms_base_url: resolveEffectiveLmsBaseUrl(form.value.lms_base_url),
     },
@@ -298,13 +311,20 @@ async function handleSaveSettings() {
 async function handleSendTest() {
   sendingTest.value = true
   testMsg.value = null
-  const ccList = testCcEmails.value
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
+  const splitEmails = (raw: string) =>
+    raw
+      .split(/[,\s;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+
+  const ccList = testIncludeCopies.value ? splitEmails(testCcEmails.value) : []
+  const bccList = testIncludeCopies.value ? splitEmails(testBccEmails.value) : []
   const res = await sendTestNotificationEmail({
     toEmail: testToEmail.value,
     ccEmails: ccList,
+    bccEmails: bccList,
+    senderEmail: resolveEffectiveSenderEmail(form.value.sender_email),
+    senderName: form.value.sender_name.trim() || 'Captain LMS Notifications',
   })
   sendingTest.value = false
   if (!res.ok) {
@@ -618,7 +638,7 @@ async function handleSaveEnrolment() {
                 <th>Type</th>
                 <th>Employee</th>
                 <th>Course</th>
-                <th>Recipients (TO / CC)</th>
+                <th>Recipients (TO / CC / BCC)</th>
                 <th>Status</th>
                 <th>Actions</th>
               </tr>
@@ -635,6 +655,7 @@ async function handleSaveEnrolment() {
                 <td class="sub">
                   <div><b>TO:</b> {{ l.to_email }}</div>
                   <div v-if="l.cc_emails?.length"><b>CC:</b> {{ l.cc_emails.join(', ') }}</div>
+                  <div v-if="bccOf(l).length"><b>BCC:</b> {{ bccOf(l).join(', ') }}</div>
                 </td>
                 <td>
                   <span :class="['pill', statusPillClass(l.status)]">{{ l.status }}</span>
@@ -757,14 +778,14 @@ async function handleSaveEnrolment() {
             </div>
             <div class="field">
               <label>Authorized HR/LMS Sender Email</label>
-              <input v-model="form.sender_email" type="email" />
+              <input v-model="form.sender_email" type="email" placeholder="uae.mis1@captainandcompany.ae" />
             </div>
           </div>
 
           <div class="two-col">
             <div class="field">
-              <label>Default HR Representative CC Email</label>
-              <input v-model="form.default_hr_email" type="email" placeholder="hr@company.com" />
+              <label>Default HR Representative Email (for CC/BCC)</label>
+              <input v-model="form.default_hr_email" type="email" placeholder="hr@captainandcompany.ae" />
             </div>
             <div class="field">
               <label>Email Service Provider</label>
@@ -774,6 +795,21 @@ async function handleSaveEnrolment() {
                 <option value="m365">Microsoft 365 (Graph API)</option>
                 <option value="google_workspace">Google Workspace (Gmail API)</option>
               </select>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="field">
+              <label>HR &amp; Manager Copy Option</label>
+              <select v-model="form.copy_mode">
+                <option value="cc">CC HR &amp; Manager (visible copy)</option>
+                <option value="bcc">BCC HR &amp; Manager (hidden copy)</option>
+                <option value="none">None (send to employee only — no CC/BCC)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Additional BCC Email(s) (comma-separated, optional)</label>
+              <input v-model="form.default_bcc_email" type="text" placeholder="Leave blank for no extra BCC" />
             </div>
           </div>
 
@@ -819,12 +855,25 @@ async function handleSaveEnrolment() {
             </p>
             <div class="field">
               <label>TO recipient email</label>
-              <input v-model="testToEmail" type="email" placeholder="employee@company.com" />
+              <input v-model="testToEmail" type="email" placeholder="employee@captainandcompany.ae" />
             </div>
-            <div class="field">
-              <label>CC emails (comma-separated, optional)</label>
-              <input v-model="testCcEmails" type="text" placeholder="hr@company.com, manager@company.com" />
+            <label class="toggle-row" style="margin-bottom: 10px">
+              <input v-model="testIncludeCopies" type="checkbox" style="width: auto" />
+              <span>Add CC / BCC recipients to this email</span>
+            </label>
+            <div v-if="testIncludeCopies" class="two-col" style="margin-bottom: 8px">
+              <div class="field" style="margin-bottom: 0">
+                <label>CC emails (comma-separated, optional)</label>
+                <input v-model="testCcEmails" type="text" placeholder="hr@captainandcompany.ae" />
+              </div>
+              <div class="field" style="margin-bottom: 0">
+                <label>BCC emails (comma-separated, optional)</label>
+                <input v-model="testBccEmails" type="text" placeholder="audit@captainandcompany.ae" />
+              </div>
             </div>
+            <p v-else class="sub" style="margin: 0 0 12px">
+              Sending directly to TO recipient only (no CC or BCC).
+            </p>
             <button class="btn btn-primary btn-sm" :disabled="sendingTest || !data?.schemaReady" @click="handleSendTest">
               {{ sendingTest ? 'Sending…' : 'Send Test Email' }}
             </button>
@@ -862,6 +911,7 @@ async function handleSaveEnrolment() {
       <div class="sub" style="margin-bottom: 12px">
         <b>TO:</b> {{ previewLog.to_email }}
         <span v-if="previewLog.cc_emails?.length"> · <b>CC:</b> {{ previewLog.cc_emails.join(', ') }}</span>
+        <span v-if="bccOf(previewLog).length"> · <b>BCC:</b> {{ bccOf(previewLog).join(', ') }}</span>
       </div>
       <iframe
         :srcdoc="previewLog.html_body ?? ''"
@@ -935,6 +985,7 @@ async function handleSaveEnrolment() {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+  align-items: end;
 }
 @media (max-width: 640px) {
   .two-col {

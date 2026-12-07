@@ -47,7 +47,7 @@ npx supabase secrets set \
   CRON_SECRET="$(openssl rand -hex 32)" \
   LMS_PUBLIC_URL="https://lmscaptain.netlify.app/" \
   ORGANIZATION_NAME="Captain LMS" \
-  LMS_FROM_EMAIL="Captain LMS <lms@yourcompany.com>"
+  LMS_FROM_EMAIL="Captain LMS <uae.mis1@captainandcompany.ae>"
 ```
 
 Then configure **one** of the four authorized corporate email providers:
