@@ -153,6 +153,7 @@ export default async (req: Request) => {
         role,
         actionLink: linkRes.actionLink,
         websiteUrl: appOrigin,
+        expiresNote: linkRes.expiresNote,
       }),
     })
   }

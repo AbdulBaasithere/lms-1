@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   buildDirectAppInviteLink,
   buildInviteEmailPayload,
+  buildLongLivedInviteUrl,
   extractEmailDomain,
   isPlaceholderSecretValue,
   isPlaceholderSenderDomain,
@@ -14,6 +15,12 @@ import {
   sanitizePublicOrigin,
   type ResendEmailObject,
 } from '../../../src/lib/resendBatch.js'
+import {
+  createSignedInviteToken,
+  formatInviteValidityNote,
+  resolveInviteSigningKey,
+  resolveInviteTtlDays,
+} from './invite-token.js'
 
 export const RESEND_INTER_SEND_DELAY_MS = 550
 
@@ -282,10 +289,31 @@ export async function generateInviteLinkForEmployee(params: {
   role: string
   appOrigin?: string
   redirectTo?: string
-}): Promise<{ ok: true; userId: string; actionLink: string; createdNewUser: boolean } | { ok: false; error: string }> {
+}): Promise<{ ok: true; userId: string; actionLink: string; createdNewUser: boolean; expiresNote?: string } | { ok: false; error: string }> {
   const { admin, email, fullName, department, role, appOrigin } = params
   const cleanOrigin = sanitizePublicOrigin(appOrigin)
   const effectiveRedirectTo = params.redirectTo || (cleanOrigin ? `${cleanOrigin}/accept-invite` : undefined)
+  const signingKey = resolveInviteSigningKey(process.env)
+  const ttlDays = resolveInviteTtlDays(process.env.INVITE_LINK_TTL_DAYS)
+
+  const buildInviteLink = (userId: string, hashedToken?: string, verificationType?: string, fallbackActionLink = '') => {
+    if (cleanOrigin && signingKey) {
+      const signedToken = createSignedInviteToken({ userId, email, ttlDays, signingKey })
+      const longLivedUrl = buildLongLivedInviteUrl(cleanOrigin, signedToken)
+      if (longLivedUrl) {
+        return { actionLink: longLivedUrl, expiresNote: formatInviteValidityNote(ttlDays) }
+      }
+    }
+    return {
+      actionLink: buildDirectAppInviteLink({
+        appOrigin: cleanOrigin || undefined,
+        hashedToken,
+        verificationType,
+        fallbackActionLink,
+      }),
+      expiresNote: undefined,
+    }
+  }
 
   const linkOptions = {
     data: { full_name: fullName, department, role },
@@ -299,20 +327,21 @@ export async function generateInviteLinkForEmployee(params: {
   })
 
   if (!inviteLinkRes.error && inviteLinkRes.data?.user && inviteLinkRes.data?.properties?.action_link) {
-    const actionLink = buildDirectAppInviteLink({
-      appOrigin: cleanOrigin || undefined,
-      hashedToken: inviteLinkRes.data.properties.hashed_token,
-      verificationType: inviteLinkRes.data.properties.verification_type || 'invite',
-      fallbackActionLink: inviteLinkRes.data.properties.action_link,
-    })
-    if (!actionLink) {
+    const built = buildInviteLink(
+      inviteLinkRes.data.user.id,
+      inviteLinkRes.data.properties.hashed_token,
+      inviteLinkRes.data.properties.verification_type || 'invite',
+      inviteLinkRes.data.properties.action_link,
+    )
+    if (!built.actionLink) {
       return { ok: false, error: 'Generated invite link was invalid.' }
     }
     return {
       ok: true,
       userId: inviteLinkRes.data.user.id,
-      actionLink,
+      actionLink: built.actionLink,
       createdNewUser: true,
+      expiresNote: built.expiresNote,
     }
   }
 
@@ -346,21 +375,22 @@ export async function generateInviteLinkForEmployee(params: {
     console.warn(`[invite:metadata] failed updating user_metadata for ${existingUser.id}:`, metaErr)
   }
 
-  const actionLink = buildDirectAppInviteLink({
-    appOrigin: cleanOrigin || undefined,
-    hashedToken: magicLinkRes.data.properties.hashed_token,
-    verificationType: magicLinkRes.data.properties.verification_type || 'magiclink',
-    fallbackActionLink: magicLinkRes.data.properties.action_link,
-  })
-  if (!actionLink) {
+  const built = buildInviteLink(
+    existingUser.id,
+    magicLinkRes.data.properties.hashed_token,
+    magicLinkRes.data.properties.verification_type || 'magiclink',
+    magicLinkRes.data.properties.action_link,
+  )
+  if (!built.actionLink) {
     return { ok: false, error: 'Generated re-invite link was invalid.' }
   }
 
   return {
     ok: true,
     userId: existingUser.id,
-    actionLink,
+    actionLink: built.actionLink,
     createdNewUser: false,
+    expiresNote: built.expiresNote,
   }
 }
 
@@ -406,6 +436,7 @@ export async function createAndSendInviteViaResend(params: {
     role,
     actionLink: linkRes.actionLink,
     websiteUrl: cleanWebsite || undefined,
+    expiresNote: linkRes.expiresNote,
   })
 
   let sendResult = await sendSingleResendEmail(resendConfig.apiKey, payload, resendConfig.from)

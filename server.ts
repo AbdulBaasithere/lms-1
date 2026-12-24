@@ -19,6 +19,7 @@ import {
 import {
   buildDirectAppInviteLink,
   buildInviteEmailPayload,
+  buildLongLivedInviteUrl,
   extractEmailDomain,
   inspectInviteServerConfig,
   isPlaceholderSecretValue,
@@ -32,6 +33,13 @@ import {
   sanitizePublicOrigin,
   type ResendEmailObject,
 } from './src/lib/resendBatch.ts'
+import {
+  createSignedInviteToken,
+  formatInviteValidityNote,
+  resolveInviteSigningKey,
+  resolveInviteTtlDays,
+  verifySignedInviteToken,
+} from './netlify/functions/_shared/invite-token.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -1118,10 +1126,31 @@ async function generateInviteLinkForEmployee(params: {
   role: string
   appOrigin?: string
   redirectTo?: string
-}): Promise<{ ok: true; userId: string; actionLink: string; createdNewUser: boolean } | { ok: false; error: string }> {
+}): Promise<{ ok: true; userId: string; actionLink: string; createdNewUser: boolean; expiresNote?: string } | { ok: false; error: string }> {
   const { admin, email, fullName, department, role, appOrigin } = params
   const cleanOrigin = sanitizePublicOrigin(appOrigin)
   const effectiveRedirectTo = params.redirectTo || (cleanOrigin ? `${cleanOrigin}/accept-invite` : undefined)
+  const signingKey = resolveInviteSigningKey(process.env)
+  const ttlDays = resolveInviteTtlDays(process.env.INVITE_LINK_TTL_DAYS)
+
+  const buildInviteLink = (userId: string, hashedToken?: string, verificationType?: string, fallbackActionLink = '') => {
+    if (cleanOrigin && signingKey) {
+      const signedToken = createSignedInviteToken({ userId, email, ttlDays, signingKey })
+      const longLivedUrl = buildLongLivedInviteUrl(cleanOrigin, signedToken)
+      if (longLivedUrl) {
+        return { actionLink: longLivedUrl, expiresNote: formatInviteValidityNote(ttlDays) }
+      }
+    }
+    return {
+      actionLink: buildDirectAppInviteLink({
+        appOrigin: cleanOrigin || undefined,
+        hashedToken,
+        verificationType,
+        fallbackActionLink,
+      }),
+      expiresNote: undefined,
+    }
+  }
 
   const linkOptions = {
     data: { full_name: fullName, department, role },
@@ -1135,20 +1164,21 @@ async function generateInviteLinkForEmployee(params: {
   })
 
   if (!inviteLinkRes.error && inviteLinkRes.data?.user && inviteLinkRes.data?.properties?.action_link) {
-    const actionLink = buildDirectAppInviteLink({
-      appOrigin: cleanOrigin || undefined,
-      hashedToken: inviteLinkRes.data.properties.hashed_token,
-      verificationType: inviteLinkRes.data.properties.verification_type || 'invite',
-      fallbackActionLink: inviteLinkRes.data.properties.action_link,
-    })
-    if (!actionLink) {
+    const built = buildInviteLink(
+      inviteLinkRes.data.user.id,
+      inviteLinkRes.data.properties.hashed_token,
+      inviteLinkRes.data.properties.verification_type || 'invite',
+      inviteLinkRes.data.properties.action_link,
+    )
+    if (!built.actionLink) {
       return { ok: false, error: 'Generated invite link was invalid.' }
     }
     return {
       ok: true,
       userId: inviteLinkRes.data.user.id,
-      actionLink,
+      actionLink: built.actionLink,
       createdNewUser: true,
+      expiresNote: built.expiresNote,
     }
   }
 
@@ -1186,21 +1216,22 @@ async function generateInviteLinkForEmployee(params: {
     console.warn(`[invite:metadata] failed updating user_metadata for ${existingUser.id}:`, metaErr)
   }
 
-  const actionLink = buildDirectAppInviteLink({
-    appOrigin: cleanOrigin || undefined,
-    hashedToken: magicLinkRes.data.properties.hashed_token,
-    verificationType: magicLinkRes.data.properties.verification_type || 'magiclink',
-    fallbackActionLink: magicLinkRes.data.properties.action_link,
-  })
-  if (!actionLink) {
+  const built = buildInviteLink(
+    existingUser.id,
+    magicLinkRes.data.properties.hashed_token,
+    magicLinkRes.data.properties.verification_type || 'magiclink',
+    magicLinkRes.data.properties.action_link,
+  )
+  if (!built.actionLink) {
     return { ok: false, error: 'Generated re-invite link was invalid.' }
   }
 
   return {
     ok: true,
     userId: existingUser.id,
-    actionLink,
+    actionLink: built.actionLink,
     createdNewUser: false,
+    expiresNote: built.expiresNote,
   }
 }
 
@@ -1246,6 +1277,7 @@ async function createAndSendInviteViaResend(params: {
     role,
     actionLink: linkResult.actionLink,
     websiteUrl: cleanWebsite || undefined,
+    expiresNote: linkResult.expiresNote,
   })
 
   let sendResult = await sendSingleResendEmail(resendConfig.apiKey, payload, resendConfig.from)
@@ -1386,6 +1418,7 @@ async function handleAdminInviteEmployees(req: Request, res: Response) {
         role,
         actionLink: linkRes.actionLink,
         websiteUrl: appOrigin,
+        expiresNote: linkRes.expiresNote,
       }),
     })
   }
@@ -1434,6 +1467,157 @@ async function handleAdminInviteEmployees(req: Request, res: Response) {
   }
 
   res.json({ results, provider: 'resend', mode: deliveryMode })
+}
+
+async function handleAcceptInvite(req: Request, res: Response) {
+  res.setHeader('cache-control', 'no-store')
+  const configCheck = inspectInviteServerConfig(process.env)
+  const signingKey = resolveInviteSigningKey(process.env)
+  if (configCheck.missingSupabase.length > 0 || !signingKey) {
+    res.status(500).json({
+      error: 'Invitation verification is not configured on the server yet.',
+      code: 'misconfigured',
+    })
+    return
+  }
+
+  const body = (req.body ?? {}) as { action?: 'inspect' | 'accept'; token?: string; password?: string }
+  const action = body.action === 'inspect' ? 'inspect' : 'accept'
+  const token = typeof body.token === 'string' ? body.token.trim() : ''
+  if (!token) {
+    res.status(400).json({ error: 'Missing invitation token.', code: 'invalid_token' })
+    return
+  }
+
+  const verified = verifySignedInviteToken(token, signingKey)
+  if (!verified.ok) {
+    res.status(verified.code === 'misconfigured' ? 500 : 400).json({
+      error: verified.error,
+      code: verified.code,
+    })
+    return
+  }
+
+  if (action === 'accept' && body.password !== undefined && body.password !== null && body.password !== '') {
+    if (typeof body.password !== 'string' || body.password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.', code: 'invalid_password' })
+      return
+    }
+    if (body.password.length > 256) {
+      res.status(400).json({ error: 'Password is too long.', code: 'invalid_password' })
+      return
+    }
+  }
+
+  const admin = createClient(configCheck.supabaseUrl, configCheck.serviceRoleKey)
+  const { data: userLookup, error: lookupError } = await admin.auth.admin.getUserById(verified.payload.uid)
+  if (lookupError || !userLookup?.user) {
+    res.status(400).json({
+      error: 'This invitation is no longer valid. Please ask your administrator to resend your invite.',
+      code: 'invalid_token',
+    })
+    return
+  }
+
+  const user = userLookup.user
+  const userEmail = (user.email ?? '').trim().toLowerCase()
+  if (!userEmail || userEmail !== verified.payload.email) {
+    res.status(400).json({
+      error: 'This invitation link no longer matches your account email. Ask your administrator to resend your invite.',
+      code: 'invalid_token',
+    })
+    return
+  }
+
+  if (user.email_confirmed_at || user.last_sign_in_at) {
+    res.status(409).json({
+      error: 'This invitation link has already been used. Sign in below with your email and password.',
+      code: 'already_used',
+    })
+    return
+  }
+
+  const { data: profile } = await admin
+    .from('profiles')
+    .select('full_name, department, role, is_active')
+    .eq('id', user.id)
+    .maybeSingle()
+
+  if (profile && profile.is_active === false) {
+    res.status(403).json({
+      error: 'This account has been deactivated. Contact your administrator for assistance.',
+      code: 'deactivated',
+    })
+    return
+  }
+
+  const meta = (user.user_metadata ?? {}) as Record<string, unknown>
+  const fullName =
+    (typeof profile?.full_name === 'string' && profile.full_name.trim()) ||
+    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+    userEmail.split('@')[0] ||
+    'Employee'
+  const department =
+    (typeof profile?.department === 'string' && profile.department.trim()) ||
+    (typeof meta.department === 'string' && meta.department.trim()) ||
+    'General'
+  const rawRole =
+    (typeof profile?.role === 'string' && profile.role.trim()) ||
+    (typeof meta.role === 'string' && meta.role.trim()) ||
+    'employee'
+  const role = VALID_ROLES.has(rawRole) ? rawRole : 'employee'
+  const expiresAt = verified.payload.exp !== null ? new Date(verified.payload.exp * 1000).toISOString() : null
+
+  if (action === 'inspect') {
+    res.json({ ok: true, email: userEmail, fullName, department, role, expiresAt })
+    return
+  }
+
+  const password = typeof body.password === 'string' && body.password.length >= 6 ? body.password : undefined
+  const { error: updateErr } = await admin.auth.admin.updateUserById(user.id, {
+    email_confirm: true,
+    ...(password ? { password } : {}),
+  })
+  if (updateErr) {
+    res.status(500).json({ error: updateErr.message || 'Could not activate your account.', code: 'activation_failed' })
+    return
+  }
+
+  if (!profile) {
+    const { error: profileErr } = await admin
+      .from('profiles')
+      .upsert({ id: user.id, role, full_name: fullName, department }, { onConflict: 'id' })
+    if (profileErr) {
+      console.warn(`[accept-invite] profile upsert failed user=${user.id}: ${profileErr.message}`)
+    }
+  }
+
+  const magicLinkRes = await admin.auth.admin.generateLink({
+    type: 'magiclink',
+    email: userEmail,
+  })
+  const hashedToken = magicLinkRes.data?.properties?.hashed_token?.trim()
+  const verificationType = (magicLinkRes.data?.properties?.verification_type || 'magiclink').trim().toLowerCase()
+
+  if (magicLinkRes.error || !hashedToken) {
+    res.status(500).json({
+      ok: false,
+      confirmed: true,
+      passwordSet: Boolean(password),
+      email: userEmail,
+      error:
+        'Your account was activated, but we could not start your session automatically. Please sign in on the login page.',
+      code: 'session_mint_failed',
+    })
+    return
+  }
+
+  res.json({
+    ok: true,
+    email: userEmail,
+    token_hash: hashedToken,
+    verification_type: verificationType,
+  })
 }
 
 async function handleAdminManageEmployee(req: Request, res: Response) {
@@ -2313,6 +2497,13 @@ async function startServer() {
   })
   app.post('/.netlify/functions/admin-manage-employee', (req: Request, res: Response) => {
     void handleAdminManageEmployee(req, res)
+  })
+
+  app.post('/api/accept-invite', (req: Request, res: Response) => {
+    void handleAcceptInvite(req, res)
+  })
+  app.post('/.netlify/functions/accept-invite', (req: Request, res: Response) => {
+    void handleAcceptInvite(req, res)
   })
 
   // Ensure unknown /api/* and /.netlify/functions/* routes always return JSON instead of SPA HTML

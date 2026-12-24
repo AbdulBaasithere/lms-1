@@ -16,6 +16,7 @@ export interface InviteEmailParams {
   actionLink: string
   websiteUrl?: string
   logoUrl?: string
+  expiresNote?: string
 }
 
 export const RESEND_MAX_BATCH_SIZE = 100
@@ -268,6 +269,13 @@ export function buildDirectAppInviteLink(params: {
   return sanitizeHttpUrl(params.fallbackActionLink)
 }
 
+export function buildLongLivedInviteUrl(appOrigin: string | undefined, inviteToken: string): string {
+  const cleanOrigin = sanitizePublicOrigin(appOrigin)
+  const cleanToken = (inviteToken ?? '').trim()
+  if (!cleanOrigin || !cleanToken) return ''
+  return `${cleanOrigin}/accept-invite?invite=${encodeURIComponent(cleanToken)}`
+}
+
 export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailObject {
   const firstName = params.fullName.trim().split(/\s+/)[0] || params.fullName.trim() || 'there'
   const safeOrg = escapeHtmlForEmail(params.organizationName)
@@ -287,6 +295,10 @@ export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailO
   const safeLogoUrl = escapeHtmlForEmail(resolvedLogoUrl)
   const websiteLineHtml = cleanWebsite
     ? `<p style="margin: 14px 0 0; font-size: 12.5px; color: #64748b;">Portal: <a href="${escapeHtmlForEmail(`${cleanWebsite}/`)}" style="color: #2f5be8;">${escapeHtmlForEmail(`${cleanWebsite}/`)}</a></p>`
+    : ''
+  const cleanExpiresNote = (params.expiresNote ?? '').trim()
+  const expiresNoteHtml = cleanExpiresNote
+    ? `<p style="margin: 10px 0 0; font-size: 12.5px; color: #475569;">${escapeHtmlForEmail(cleanExpiresNote)}</p>`
     : ''
 
   const subject = `You're invited to ${params.organizationName}`
@@ -320,6 +332,7 @@ export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailO
           If the button doesn't work, copy and paste this link into your browser:
         </p>
         <p style="margin: 0; font-size: 12px; word-break: break-all; color: #334155;">${safeLinkHtml}</p>
+        ${expiresNoteHtml}
         ${websiteLineHtml}
       </div>
     </div>
@@ -333,6 +346,7 @@ export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailO
     '',
     `Accept your invitation, set your password, and access the LMS here:`,
     safeActionUrl,
+    ...(cleanExpiresNote ? ['', cleanExpiresNote] : []),
     ...(cleanWebsite ? ['', `Portal URL: ${cleanWebsite}/`] : []),
   ].join('\n')
 

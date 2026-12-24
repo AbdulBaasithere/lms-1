@@ -21,9 +21,18 @@ const busy = ref(false)
 const statusText = ref('Preparing your invitation…')
 
 const tokenHash = ref('')
+const signedInviteToken = ref('')
+const invitedEmail = ref('')
+const invitedExpiresAt = ref<string | null>(null)
 const verificationType = ref<InviteVerificationType>('invite')
 
 const buildVersionLabel = computed(() => `BUILD_VER_${APP_VERSION.replace(/^v/i, '')}`)
+const inviteExpiryLabel = computed(() => {
+  if (!invitedExpiresAt.value) return ''
+  const dt = new Date(invitedExpiresAt.value)
+  if (!Number.isFinite(dt.getTime())) return ''
+  return `Valid until ${dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`
+})
 
 function homeRouteForRole(role: string | null): string {
   if (role === 'admin') return '/admin'
@@ -60,6 +69,24 @@ onMounted(async () => {
   if (urlError) {
     error.value = formatInviteError(urlError)
     viewState.value = 'error'
+    return
+  }
+
+  const rawSignedInvite = typeof route.query.invite === 'string' ? route.query.invite.trim() : ''
+  if (rawSignedInvite) {
+    signedInviteToken.value = rawSignedInvite
+    statusText.value = 'Checking your invitation…'
+    const inspectResult = await callAcceptInviteEndpoint({ action: 'inspect', token: rawSignedInvite })
+    if (inspectResult.reachedServer && !inspectResult.ok) {
+      error.value = inspectResult.error
+      viewState.value = 'error'
+      return
+    }
+    if (inspectResult.ok) {
+      if (typeof inspectResult.data.email === 'string') invitedEmail.value = inspectResult.data.email
+      if (typeof inspectResult.data.expiresAt === 'string') invitedExpiresAt.value = inspectResult.data.expiresAt
+    }
+    viewState.value = 'confirm_invite'
     return
   }
 
@@ -130,6 +157,60 @@ function validateOptionalPassword(): string | null {
   return null
 }
 
+interface AcceptInviteApiResponse {
+  ok?: boolean
+  error?: string
+  code?: string
+  confirmed?: boolean
+  email?: string
+  expiresAt?: string | null
+  token_hash?: string
+  verification_type?: InviteVerificationType
+}
+
+async function callAcceptInviteEndpoint(payload: {
+  action: 'inspect' | 'accept'
+  token: string
+  password?: string
+}): Promise<
+  | { reachedServer: true; ok: true; data: AcceptInviteApiResponse }
+  | { reachedServer: true; ok: false; error: string; code?: string; confirmed?: boolean }
+  | { reachedServer: false; ok: false; error: string }
+> {
+  const endpoints = ['/api/accept-invite', '/.netlify/functions/accept-invite']
+  let lastError = 'Could not reach the invitation service.'
+  for (const url of endpoints) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const contentType = res.headers.get('content-type') || ''
+      if (!contentType.includes('application/json')) {
+        continue
+      }
+      const data = (await res.json()) as AcceptInviteApiResponse
+      if (res.ok && data.ok) {
+        return { reachedServer: true, ok: true, data }
+      }
+      if (res.status === 404 && data.code === 'not_found') {
+        continue
+      }
+      return {
+        reachedServer: true,
+        ok: false,
+        error: data.error || 'Could not verify your invitation link.',
+        code: data.code,
+        confirmed: Boolean(data.confirmed),
+      }
+    } catch {
+      lastError = 'Could not reach the invitation service. Check your connection and try again.'
+    }
+  }
+  return { reachedServer: false, ok: false, error: lastError }
+}
+
 async function acceptInvite() {
   error.value = ''
   const validationErr = validateOptionalPassword()
@@ -140,7 +221,42 @@ async function acceptInvite() {
 
   busy.value = true
   try {
-    if (viewState.value === 'confirm_invite') {
+    if (viewState.value === 'confirm_invite' && signedInviteToken.value) {
+      const apiRes = await callAcceptInviteEndpoint({
+        action: 'accept',
+        token: signedInviteToken.value,
+        ...(password.value ? { password: password.value } : {}),
+      })
+      if (!apiRes.ok) {
+        error.value = apiRes.error
+        if (
+          apiRes.reachedServer &&
+          (apiRes.confirmed ||
+            apiRes.code === 'already_used' ||
+            apiRes.code === 'expired_token' ||
+            apiRes.code === 'invalid_token' ||
+            apiRes.code === 'deactivated')
+        ) {
+          viewState.value = 'error'
+        }
+        return
+      }
+      const nextTokenHash = apiRes.data.token_hash?.trim()
+      const nextType = apiRes.data.verification_type || 'magiclink'
+      if (!nextTokenHash || !VALID_INVITE_VERIFICATION_TYPES.has(nextType)) {
+        error.value = 'Your account was activated, but we could not start your session automatically. Please sign in below.'
+        viewState.value = 'error'
+        return
+      }
+      const { data, error: verifyErr } = await supabase.auth.verifyOtp({
+        token_hash: nextTokenHash,
+        type: nextType,
+      })
+      if (verifyErr || !data.session) {
+        error.value = formatInviteError(verifyErr?.message || 'Verification failed.')
+        return
+      }
+    } else if (viewState.value === 'confirm_invite') {
       const { data, error: verifyErr } = await supabase.auth.verifyOtp({
         token_hash: tokenHash.value,
         type: verificationType.value,
@@ -228,6 +344,10 @@ function goToLogin() {
         </div>
 
         <form v-else @submit.prevent="acceptInvite">
+          <div v-if="invitedEmail || inviteExpiryLabel" class="invite-meta">
+            <div v-if="invitedEmail">Account: {{ invitedEmail }}</div>
+            <div v-if="inviteExpiryLabel" class="invite-meta-sub">{{ inviteExpiryLabel }}</div>
+          </div>
           <p class="invite-hint">
             {{
               viewState === 'set_password'
@@ -384,6 +504,19 @@ h1 {
 .subtext {
   color: var(--ink-soft);
   font-size: 0.92rem;
+}
+
+.invite-meta {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.74rem;
+  color: var(--ink);
+  margin-bottom: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.invite-meta-sub {
+  color: var(--ink-soft);
 }
 
 .invite-hint,
