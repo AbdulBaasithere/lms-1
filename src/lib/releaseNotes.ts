@@ -8,6 +8,18 @@ export interface ReleaseNote {
 // Newest first. Add a new entry here whenever APP_VERSION is bumped in version.ts.
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: 'v5.4',
+    date: '2026-12-24',
+    title: '30-Day Employee Invite Links, Branded Emails & Full-Screen Lesson Videos',
+    changes: [
+      'Long-Lived Employee Invite Links (30 Days by Default) — Replaced short-lived 1-hour / 24-hour Supabase OTP links on bulk and single employee invites with HMAC-signed, single-use invitation links (?invite=...) valid for 30 days by default. Admins can adjust validity with INVITE_LINK_TTL_DAYS (up to 365 days, or 0/never until activated) and optionally configure a dedicated INVITE_TOKEN_SECRET.',
+      'Scanner-Safe Accept Invitation Flow — Opening an invite link performs a read-only check that displays the invited account email and expiration date without consuming the token, protecting links from email security scanners. Activation happens only when the employee submits the form, minting a fresh sign-in session on the spot while keeping legacy ?token_hash, ?code, and hash links supported.',
+      'Company Logo Across All Emails — Added the Captain company logo header with safe public URL fallback to monitoring alerts, test emails, employee invitation emails, and weekly digest emails.',
+      'Full-Screen Module Video Player — Added a full-screen toggle inside the employee lesson video player so learners can watch training modules distraction-free across browsers and video sources.',
+      'Articles & Highlights Reference File — Added docs/CAPTAIN_LMS_ARTICLES_AND_HIGHLIGHTS.md with concise, ready-to-use bullet highlights and short write-ups for internal documentation and announcements.',
+    ],
+  },
+  {
     version: 'v5.3',
     date: '2026-12-07',
     title: 'Monitoring Sender & CC/BCC Controls, Portal URL Sync, Course Visibility & Academy Downloads',

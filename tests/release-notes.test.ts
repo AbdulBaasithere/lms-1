@@ -6,7 +6,7 @@ import { APP_VERSION } from '../src/lib/version'
 test('latest release note matches APP_VERSION', () => {
   assert.ok(RELEASE_NOTES.length > 0, 'RELEASE_NOTES should not be empty')
   assert.equal(RELEASE_NOTES[0].version, APP_VERSION)
-  assert.equal(RELEASE_NOTES[0].version, 'v5.3')
+  assert.equal(RELEASE_NOTES[0].version, 'v5.4')
 })
 
 test('all release notes have unique versions, valid ISO dates, and non-empty changes', () => {
@@ -23,10 +23,21 @@ test('all release notes have unique versions, valid ISO dates, and non-empty cha
   }
 })
 
-test('v5.3 release notes cover monitoring sender/CC/BCC, portal URL, course visibility, academy downloads, and typography', () => {
+test('v5.4 release notes cover long-lived invite links, branded emails, full-screen video, and highlights doc', () => {
   const latest = RELEASE_NOTES[0]
-  assert.equal(latest.version, 'v5.3')
+  assert.equal(latest.version, 'v5.4')
   const joined = latest.changes.join(' ').toLowerCase()
+  assert.match(joined, /30 days/)
+  assert.match(joined, /invite_link_ttl_days/)
+  assert.match(joined, /company logo/)
+  assert.match(joined, /full-screen/)
+  assert.match(joined, /captain_lms_articles_and_highlights\.md/)
+})
+
+test('v5.3 release notes cover monitoring sender/CC/BCC, portal URL, course visibility, academy downloads, and typography', () => {
+  const v53 = RELEASE_NOTES.find((r) => r.version === 'v5.3')
+  assert.ok(v53, 'v5.3 release note should remain in history')
+  const joined = v53.changes.join(' ').toLowerCase()
   assert.match(joined, /uae\.mis1@captainandcompany\.ae/)
   assert.match(joined, /cc.*bcc|bcc/)
   assert.match(joined, /https:\/\/lmscaptain\.netlify\.app\//)
