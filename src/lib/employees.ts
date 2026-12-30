@@ -2,9 +2,13 @@ import { supabase } from '@/lib/supabase'
 
 export interface ManageResult {
   ok?: boolean
+  id?: string
   error?: string
   provider?: string
   messageId?: string
+  invite_link?: string
+  expires_note?: string
+  email_sent?: boolean
   email?: string | null
   last_sign_in_at?: string | null
   confirmed?: boolean
@@ -192,6 +196,8 @@ export async function manageEmployee(body: {
   full_name?: string
   department?: string
   role?: string
+  send_email?: boolean
+  custom_message?: string
 }): Promise<ManageResult> {
   const { status, body: out, networkError } = await postAdminEndpoint<ManageResult>(
     ['/api/admin-manage-employee', '/.netlify/functions/admin-manage-employee'],

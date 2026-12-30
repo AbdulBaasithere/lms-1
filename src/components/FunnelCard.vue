@@ -103,10 +103,14 @@ const C2 = 2 * Math.PI * R2
 <style scoped>
 .axis {
   fill: var(--ink-soft);
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
 }
 .val {
   fill: var(--ink);
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
   font-weight: 700;
   font-size: 10.5px;
 }
@@ -117,6 +121,8 @@ const C2 = 2 * Math.PI * R2
 }
 .ring-pct {
   fill: var(--ink);
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
   font-weight: 800;
   font-size: 19px;
 }

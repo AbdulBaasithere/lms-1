@@ -50,6 +50,7 @@ onBeforeUnmount(() => {
   font-family: 'Plus Jakarta Sans', sans-serif;
 }
 .recharts-host :deep(.recharts-cartesian-axis-tick-value) {
+  font-family: var(--font-numeric);
   font-variant-numeric: tabular-nums;
 }
 </style>

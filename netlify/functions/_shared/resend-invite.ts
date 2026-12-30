@@ -403,8 +403,11 @@ export async function createAndSendInviteViaResend(params: {
   role: string
   appOrigin?: string
   redirectTo?: string
-}): Promise<{ ok: true; userId: string; messageId?: string } | { ok: false; error: string }> {
-  const { admin, resendConfig, email, fullName, department, role, appOrigin, redirectTo } = params
+  customMessage?: string
+}): Promise<
+  { ok: true; userId: string; messageId?: string; actionLink: string; expiresNote?: string } | { ok: false; error: string }
+> {
+  const { admin, resendConfig, email, fullName, department, role, appOrigin, redirectTo, customMessage } = params
 
   const reservedDomain = isReservedRecipientDomain(email)
   if (reservedDomain) {
@@ -437,6 +440,7 @@ export async function createAndSendInviteViaResend(params: {
     actionLink: linkRes.actionLink,
     websiteUrl: cleanWebsite || undefined,
     expiresNote: linkRes.expiresNote,
+    customMessage,
   })
 
   let sendResult = await sendSingleResendEmail(resendConfig.apiKey, payload, resendConfig.from)
@@ -467,7 +471,13 @@ export async function createAndSendInviteViaResend(params: {
     console.warn(`[invite:profile] profile upsert failed user=${linkRes.userId}: ${profileErr.message}`)
   }
 
-  return { ok: true, userId: linkRes.userId, messageId: sendResult.messageId }
+  return {
+    ok: true,
+    userId: linkRes.userId,
+    messageId: sendResult.messageId,
+    actionLink: linkRes.actionLink,
+    expiresNote: linkRes.expiresNote,
+  }
 }
 
 export { buildInviteEmailPayload, isReservedRecipientDomain, type ResendEmailObject }

@@ -58,6 +58,7 @@ export interface QuizQuestion {
   question: string
   options: string[]
   correct_index: number
+  video_timestamp_seconds?: number | null
   created_at: string
 }
 

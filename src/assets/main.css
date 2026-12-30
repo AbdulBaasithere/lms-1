@@ -245,7 +245,7 @@ label {
   text-transform: uppercase;
 }
 .stat .val {
-  font-family: 'Syne', 'Plus Jakarta Sans', sans-serif;
+  font-family: var(--font-numeric);
   font-size: 32px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
@@ -254,7 +254,7 @@ label {
 .stat .val .of {
   color: var(--ink-soft);
   font-size: 16px;
-  font-family: 'Plus Jakarta Sans';
+  font-family: var(--font-numeric);
   font-weight: 500;
 }
 
@@ -302,7 +302,8 @@ label {
   flex: none;
   display: grid;
   place-items: center;
-  font: 700 13px 'Plus Jakarta Sans';
+  font: 700 13px var(--font-numeric);
+  font-variant-numeric: tabular-nums;
   background: var(--surface-sunken);
   color: var(--ink-soft);
 }
@@ -335,7 +336,8 @@ label {
 }
 .lb-rank {
   width: 22px;
-  font: 700 13px 'Plus Jakarta Sans';
+  font: 700 13px var(--font-numeric);
+  font-variant-numeric: tabular-nums;
   color: var(--ink-soft);
   text-align: center;
 }
@@ -347,7 +349,7 @@ label {
   font: 600 13.5px 'Plus Jakarta Sans';
 }
 .lb-score {
-  font: 600 12.5px 'IBM Plex Mono', monospace;
+  font: 600 12.5px var(--font-numeric);
   font-variant-numeric: tabular-nums;
   color: var(--ink-soft);
 }
@@ -766,4 +768,23 @@ th.sortable[aria-sort='descending'] .sort-ind { opacity: 1; color: var(--accent-
   place-items: center;
   font: 800 14px 'Plus Jakarta Sans';
   flex: none;
+}
+
+/* ---------- numeric typography (Montserrat) ---------- */
+.val,
+.num,
+.tabular,
+.pct-num,
+.ring-pct,
+.kpi-cell .val,
+.metric-cell .val,
+.cm-meta,
+.compliance-readout,
+td.num-col,
+td.num,
+.recharts-cartesian-axis-tick-value,
+.recharts-tooltip-item-value,
+.recharts-label {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
 }

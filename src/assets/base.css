@@ -34,6 +34,12 @@
     'Rokkitt',
     Georgia,
     serif;
+  --font-numeric:
+    'Montserrat',
+    'Plus Jakarta Sans',
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
   color-scheme: light;
 }
 
@@ -135,6 +141,12 @@ h6 {
 
 a {
   color: inherit;
+}
+
+input[type='number'],
+time {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
 }
 
 ::selection {

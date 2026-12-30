@@ -17,7 +17,10 @@ export interface InviteEmailParams {
   websiteUrl?: string
   logoUrl?: string
   expiresNote?: string
+  customMessage?: string
 }
+
+export const MAX_INVITE_MESSAGE_LENGTH = 600
 
 export const RESEND_MAX_BATCH_SIZE = 100
 export const DEFAULT_LMS_PUBLIC_URL = 'https://lmscaptain.netlify.app'
@@ -276,12 +279,61 @@ export function buildLongLivedInviteUrl(appOrigin: string | undefined, inviteTok
   return `${cleanOrigin}/accept-invite?invite=${encodeURIComponent(cleanToken)}`
 }
 
+export function normalizeInviteCustomMessage(raw?: string): string {
+  if (!raw) return ''
+  const cleaned = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
+  if (!cleaned) return ''
+  return cleaned.slice(0, MAX_INVITE_MESSAGE_LENGTH).trim()
+}
+
+export function formatRoleDisplayLabel(role?: string): string {
+  const key = (role ?? 'employee').trim().toLowerCase()
+  if (key === 'hr') return 'HR'
+  if (key === 'admin') return 'Administrator'
+  if (key === 'manager') return 'Manager'
+  return 'Employee'
+}
+
+export function buildInviteMailtoHref(params: {
+  to: string
+  fullName: string
+  organizationName: string
+  department?: string
+  role?: string
+  actionLink: string
+  customMessage?: string
+  expiresNote?: string
+}): string {
+  const firstName = params.fullName.trim().split(/\s+/)[0] || params.fullName.trim() || 'there'
+  const note = normalizeInviteCustomMessage(params.customMessage)
+  const subject = `You're invited to ${params.organizationName}`
+  const bodyLines = [
+    `Hi ${firstName},`,
+    '',
+    `You have been invited to join ${params.organizationName}.`,
+    `Department: ${params.department?.trim() || 'General'}`,
+    `Role: ${formatRoleDisplayLabel(params.role)}`,
+    ...(note ? ['', note] : []),
+    '',
+    'Use the link below to activate your account and set your password:',
+    params.actionLink,
+    ...(params.expiresNote?.trim() ? ['', params.expiresNote.trim()] : []),
+    '',
+    'Best regards,',
+    `${params.organizationName} Team`,
+  ]
+  return `mailto:${encodeURIComponent(params.to.trim())}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyLines.join('\n'))}`
+}
+
 export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailObject {
   const firstName = params.fullName.trim().split(/\s+/)[0] || params.fullName.trim() || 'there'
+  const cleanEmail = params.to.trim().toLowerCase()
   const safeOrg = escapeHtmlForEmail(params.organizationName)
   const safeName = escapeHtmlForEmail(firstName)
+  const safeEmail = escapeHtmlForEmail(cleanEmail)
   const safeDept = escapeHtmlForEmail(params.department || 'General')
-  const safeRole = escapeHtmlForEmail((params.role || 'employee').toUpperCase())
+  const roleLabel = formatRoleDisplayLabel(params.role)
+  const safeRole = escapeHtmlForEmail(roleLabel)
   const safeActionUrl = sanitizeHttpUrl(params.actionLink)
   const safeLinkHtml = escapeHtmlForEmail(safeActionUrl)
   const cleanWebsite = sanitizePublicOrigin(params.websiteUrl)
@@ -293,66 +345,139 @@ export function buildInviteEmailPayload(params: InviteEmailParams): ResendEmailO
         ? `${cleanWebsite}${COMPANY_LOGO_PATH}`
         : DEFAULT_COMPANY_LOGO_URL
   const safeLogoUrl = escapeHtmlForEmail(resolvedLogoUrl)
-  const websiteLineHtml = cleanWebsite
-    ? `<p style="margin: 14px 0 0; font-size: 12.5px; color: #64748b;">Portal: <a href="${escapeHtmlForEmail(`${cleanWebsite}/`)}" style="color: #2f5be8;">${escapeHtmlForEmail(`${cleanWebsite}/`)}</a></p>`
+
+  const cleanMessage = normalizeInviteCustomMessage(params.customMessage)
+  const customMessageHtml = cleanMessage
+    ? `
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin: 0 0 22px; background: #fff7f7; border-left: 3px solid #dd3333; border-radius: 0 8px 8px 0;">
+          <tr>
+            <td style="padding: 13px 16px;">
+              <p style="margin: 0 0 4px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #b91c1c;">Message from your administrator</p>
+              <p style="margin: 0; font-size: 14px; line-height: 1.55; color: #1f2937;">${escapeHtmlForEmail(cleanMessage).replace(/\n/g, '<br />')}</p>
+            </td>
+          </tr>
+        </table>
+      `.trim()
     : ''
+
   const cleanExpiresNote = (params.expiresNote ?? '').trim()
   const expiresNoteHtml = cleanExpiresNote
-    ? `<p style="margin: 10px 0 0; font-size: 12.5px; color: #475569;">${escapeHtmlForEmail(cleanExpiresNote)}</p>`
+    ? `<p style="margin: 12px 0 0; font-size: 12.5px; color: #475569;">${escapeHtmlForEmail(cleanExpiresNote)}</p>`
+    : ''
+
+  const websiteLineHtml = cleanWebsite
+    ? `<p style="margin: 8px 0 0; font-size: 12px; color: #64748b;">Portal: <a href="${escapeHtmlForEmail(`${cleanWebsite}/`)}" style="color: #dd3333; text-decoration: none; font-weight: 600;">${escapeHtmlForEmail(`${cleanWebsite}/`)}</a></p>`
     : ''
 
   const subject = `You're invited to ${params.organizationName}`
   const html = `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; color: #172033; line-height: 1.55;">
-      <div style="background: #0f1b33; color: #ffffff; padding: 16px 22px; border-radius: 12px 12px 0 0;">
-        <table role="presentation" cellspacing="0" cellpadding="0" border="0">
-          <tr>
-            <td style="background-color: #ffffff; border-radius: 8px; padding: 5px 9px; vertical-align: middle;">
-              <img src="${safeLogoUrl}" alt="${safeOrg} Logo" height="28" style="display: block; height: 28px; width: auto; border: 0; outline: none; text-decoration: none;" />
-            </td>
-            <td style="padding-left: 12px; vertical-align: middle;">
-              <strong style="font-size: 16px; letter-spacing: 0.2px; color: #ffffff;">${safeOrg}</strong>
-            </td>
-          </tr>
-        </table>
-      </div>
-      <div style="border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 12px 12px; padding: 24px; background: #ffffff;">
-        <h2 style="margin: 0 0 12px; font-size: 20px; color: #0f1b33;">Welcome, ${safeName}</h2>
-        <p style="margin: 0 0 14px;">You have been invited to join <strong>${safeOrg}</strong>. Open the link below to activate your account and set your password.</p>
-        <p style="margin: 0 0 18px; font-size: 14px; color: #475569;">
-          <strong>Department:</strong> ${safeDept}<br />
-          <strong>Role:</strong> ${safeRole}
-        </p>
-        <p style="margin: 0 0 22px;">
-          <a href="${safeLinkHtml}" style="display: inline-block; background: #2f5be8; color: #ffffff; text-decoration: none; font-weight: 600; padding: 12px 20px; border-radius: 8px;">
-            Accept Invitation &amp; Open ${safeOrg}
-          </a>
-        </p>
-        <p style="margin: 0 0 8px; font-size: 12.5px; color: #64748b;">
-          If the button doesn't work, copy and paste this link into your browser:
-        </p>
-        <p style="margin: 0; font-size: 12px; word-break: break-all; color: #334155;">${safeLinkHtml}</p>
-        ${expiresNoteHtml}
-        ${websiteLineHtml}
-      </div>
+    <div style="margin: 0; padding: 28px 16px; background-color: #f3f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #172033; line-height: 1.55;">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 14px; overflow: hidden; border: 1px solid #e2e8f0;">
+        <tr>
+          <td style="height: 4px; background-color: #dd3333; font-size: 0; line-height: 0;">&nbsp;</td>
+        </tr>
+        <tr>
+          <td style="background-color: #11131a; padding: 18px 26px;">
+            <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
+              <tr>
+                <td style="vertical-align: middle;">
+                  <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+                    <tr>
+                      <td style="background-color: #ffffff; border-radius: 8px; padding: 5px 9px; vertical-align: middle;">
+                        <img src="${safeLogoUrl}" alt="${safeOrg} Logo" height="28" style="display: block; height: 28px; width: auto; border: 0; outline: none; text-decoration: none;" />
+                      </td>
+                      <td style="padding-left: 12px; vertical-align: middle;">
+                        <strong style="display: block; font-size: 16px; letter-spacing: 0.2px; color: #ffffff;">${safeOrg}</strong>
+                        <span style="display: block; font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: #cbd5e1; margin-top: 1px;">Onboarding Invitation</span>
+                      </td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding: 28px 26px 24px;">
+            <h1 style="margin: 0 0 10px; font-size: 22px; line-height: 1.3; font-weight: 700; color: #0f172a;">Welcome aboard, ${safeName}</h1>
+            <p style="margin: 0 0 20px; font-size: 15px; color: #334155;">
+              You have been invited to join <strong>${safeOrg}</strong>. Use the secure button below to activate your account and set your password.
+            </p>
+
+            ${customMessageHtml}
+
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin: 0 0 24px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;">
+              <tr>
+                <td style="padding: 14px 18px;">
+                  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="font-size: 13.5px; color: #334155;">
+                    <tr>
+                      <td style="padding: 4px 0; width: 118px; color: #64748b; font-weight: 600;">Work Email</td>
+                      <td style="padding: 4px 0; color: #0f172a; font-weight: 600;">${safeEmail}</td>
+                    </tr>
+                    <tr>
+                      <td style="padding: 4px 0; color: #64748b; font-weight: 600;">Department</td>
+                      <td style="padding: 4px 0; color: #0f172a;">${safeDept}</td>
+                    </tr>
+                    <tr>
+                      <td style="padding: 4px 0; color: #64748b; font-weight: 600;">Role</td>
+                      <td style="padding: 4px 0; color: #0f172a;">${safeRole}</td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+            </table>
+
+            <p style="margin: 0 0 24px;">
+              <a href="${safeLinkHtml}" style="display: inline-block; background-color: #dd3333; color: #ffffff; text-decoration: none; font-size: 14.5px; font-weight: 700; padding: 13px 24px; border-radius: 8px; letter-spacing: 0.01em;">
+                Accept Invitation &amp; Set Password
+              </a>
+            </p>
+
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-top: 1px solid #e2e8f0; padding-top: 16px;">
+              <tr>
+                <td style="padding-top: 16px;">
+                  <p style="margin: 0 0 6px; font-size: 12px; color: #64748b;">
+                    If the button does not work, copy and paste this link into your browser:
+                  </p>
+                  <p style="margin: 0; padding: 9px 11px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 11.5px; word-break: break-all; color: #334155;">${safeLinkHtml}</p>
+                  ${expiresNoteHtml}
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <tr>
+          <td style="background-color: #f8fafc; border-top: 1px solid #e2e8f0; padding: 16px 26px;">
+            <p style="margin: 0; font-size: 12px; color: #64748b;">
+              Sent securely by ${safeOrg}. If you were not expecting this invitation, you can safely ignore this email.
+            </p>
+            ${websiteLineHtml}
+          </td>
+        </tr>
+      </table>
     </div>
   `.trim()
 
   const text = [
-    `Welcome to ${params.organizationName}, ${firstName}!`,
+    `Welcome aboard, ${firstName}!`,
     '',
+    `You have been invited to join ${params.organizationName}.`,
+    `Work Email: ${cleanEmail}`,
     `Department: ${params.department || 'General'}`,
-    `Role: ${params.role || 'employee'}`,
+    `Role: ${roleLabel}`,
+    ...(cleanMessage ? ['', `Message from your administrator:`, cleanMessage] : []),
     '',
-    `Accept your invitation, set your password, and access the LMS here:`,
+    `Accept your invitation, set your password, and access ${params.organizationName} here:`,
     safeActionUrl,
     ...(cleanExpiresNote ? ['', cleanExpiresNote] : []),
     ...(cleanWebsite ? ['', `Portal URL: ${cleanWebsite}/`] : []),
+    '',
+    'If you were not expecting this invitation, you can safely ignore this email.',
   ].join('\n')
 
   return {
     from: params.from,
-    to: [params.to.trim().toLowerCase()],
+    to: [cleanEmail],
     subject,
     html,
     text,

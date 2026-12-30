@@ -698,7 +698,8 @@ h1 {
   position: absolute;
   bottom: 26px;
   right: 26px;
-  font-family: 'IBM Plex Mono', monospace;
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
   font-size: 0.68rem;
   letter-spacing: 0.04em;
   color: var(--ink-soft);

@@ -19,6 +19,11 @@ import {
 } from '@/lib/materials'
 import { MIN_QUESTIONS_TO_PUBLISH, parseBulkQuestions } from '@/lib/quiz'
 import { generateQuestions, type DifficultyMode, type GeneratedQuestion } from '@/lib/generateQuestions'
+import {
+  parseTimestampToSeconds,
+  formatTimestampSeconds,
+  isMissingTimestampColumnError,
+} from '@/lib/videoCheckpoints'
 import type { Module, QuizQuestion, Department, Course } from '@/lib/database.types'
 
 const route = useRoute()
@@ -43,6 +48,8 @@ const savingDetails = ref(false)
 const newQuestion = ref('')
 const newOptions = ref(['', '', '', ''])
 const newCorrect = ref(0)
+const newTimestamp = ref('')
+const questionError = ref('')
 const savingQuestion = ref(false)
 
 const bulkText = ref('')
@@ -60,13 +67,17 @@ const videoError = ref('')
 const detailsError = ref('')
 const docInputEl = ref<HTMLInputElement | null>(null)
 const videoInputEl = ref<HTMLInputElement | null>(null)
+const adminVideoEl = ref<HTMLVideoElement | null>(null)
 const activePreviewTab = ref<'youtube' | 'uploaded_video' | 'document'>('youtube')
 
 const editingId = ref<number | null>(null)
 const editQuestion = ref('')
 const editOptions = ref(['', '', '', ''])
 const editCorrect = ref(0)
+const editTimestamp = ref('')
+const editError = ref('')
 const savingEdit = ref(false)
+const questionFilter = ref<'all' | 'timed' | 'bank'>('all')
 
 const hasYoutube = computed(() => !!module_.value?.youtube_id)
 const hasUploadedVideo = computed(() => !!module_.value?.video_url)
@@ -255,6 +266,75 @@ async function removeMaterial() {
   await load()
 }
 
+function hasTimestamp(q: QuizQuestion): q is QuizQuestion & { video_timestamp_seconds: number } {
+  return (
+    typeof q.video_timestamp_seconds === 'number' &&
+    Number.isFinite(q.video_timestamp_seconds) &&
+    q.video_timestamp_seconds >= 0
+  )
+}
+
+const timedQuestions = computed(() =>
+  questions.value
+    .filter(hasTimestamp)
+    .slice()
+    .sort((a, b) => a.video_timestamp_seconds - b.video_timestamp_seconds || a.id - b.id),
+)
+const timedQuestionsCount = computed(() => timedQuestions.value.length)
+const bankOnlyCount = computed(() => questions.value.length - timedQuestionsCount.value)
+const filteredQuestions = computed(() => {
+  if (questionFilter.value === 'timed') return timedQuestions.value
+  if (questionFilter.value === 'bank') return questions.value.filter((q) => !hasTimestamp(q))
+  return questions.value
+})
+
+const canCapturePreviewTime = computed(() => hasUploadedVideo.value && activePreviewTab.value === 'uploaded_video')
+
+function knownDurationSeconds(): number | null {
+  const dur = module_.value?.duration_seconds
+  if (typeof dur === 'number' && Number.isFinite(dur) && dur > 0 && dur !== 300) return dur
+  return null
+}
+
+function durationWarningFor(raw: string): string {
+  const dur = knownDurationSeconds()
+  if (!dur || !raw.trim()) return ''
+  const parsed = parseTimestampToSeconds(raw)
+  if (parsed.error || parsed.seconds === null) return ''
+  if (parsed.seconds > dur) {
+    return `This time (${formatTimestampSeconds(parsed.seconds)}) is past the saved video length (${formatTimestampSeconds(dur)}).`
+  }
+  return ''
+}
+
+const newTimestampWarning = computed(() => durationWarningFor(newTimestamp.value))
+const editTimestampWarning = computed(() => durationWarningFor(editTimestamp.value))
+
+function captureCurrentPreviewTime(target: 'new' | 'edit') {
+  const el = adminVideoEl.value
+  if (!el || !Number.isFinite(el.currentTime)) return
+  const formatted = formatTimestampSeconds(Math.floor(el.currentTime))
+  if (target === 'new') {
+    newTimestamp.value = formatted
+    questionError.value = ''
+  } else {
+    editTimestamp.value = formatted
+    editError.value = ''
+  }
+}
+
+function jumpPreviewTo(seconds: number) {
+  if (!hasUploadedVideo.value) return
+  activePreviewTab.value = 'uploaded_video'
+  const el = adminVideoEl.value
+  if (!el) return
+  el.currentTime = Math.max(0, seconds)
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
+const MISSING_TIMESTAMP_COLUMN_MSG =
+  'Video timestamps require a one-time database update. Run supabase/migrations/20261226_video_question_checkpoints.sql in your Supabase SQL Editor, then try again.'
+
 const quizExempt = computed(() => module_.value?.department === 'General' && !module_.value.quiz_required)
 const canPublish = computed(() => quizExempt.value || questions.value.length >= MIN_QUESTIONS_TO_PUBLISH)
 const isScheduledFuture = computed(
@@ -262,18 +342,41 @@ const isScheduledFuture = computed(
 )
 
 async function addQuestion() {
-  if (!newQuestion.value.trim() || newOptions.value.some((o) => !o.trim())) return
+  questionError.value = ''
+  if (!newQuestion.value.trim() || newOptions.value.some((o) => !o.trim())) {
+    questionError.value = 'Fill in the question and all four options.'
+    return
+  }
+  const parsedTime = parseTimestampToSeconds(newTimestamp.value)
+  if (parsedTime.error) {
+    questionError.value = parsedTime.error
+    return
+  }
+
   savingQuestion.value = true
-  await supabase.from('quiz_questions').insert({
+  const payload: Record<string, unknown> = {
     module_id: moduleId.value,
     question: newQuestion.value.trim(),
     options: newOptions.value.map((o) => o.trim()),
     correct_index: newCorrect.value,
-  })
+  }
+  if (parsedTime.seconds !== null) {
+    payload.video_timestamp_seconds = parsedTime.seconds
+  }
+
+  const { error } = await supabase.from('quiz_questions').insert(payload)
+  savingQuestion.value = false
+  if (error) {
+    questionError.value = isMissingTimestampColumnError(error)
+      ? MISSING_TIMESTAMP_COLUMN_MSG
+      : error.message || 'Could not add question.'
+    return
+  }
+
   newQuestion.value = ''
   newOptions.value = ['', '', '', '']
   newCorrect.value = 0
-  savingQuestion.value = false
+  newTimestamp.value = ''
   await load()
 }
 
@@ -287,25 +390,53 @@ function startEdit(q: QuizQuestion) {
   editQuestion.value = q.question
   editOptions.value = [...q.options]
   editCorrect.value = q.correct_index
+  editTimestamp.value = formatTimestampSeconds(q.video_timestamp_seconds)
+  editError.value = ''
 }
 
 function cancelEdit() {
   editingId.value = null
+  editTimestamp.value = ''
+  editError.value = ''
 }
 
 async function saveEdit() {
-  if (!editingId.value || !editQuestion.value.trim() || editOptions.value.some((o) => !o.trim())) return
+  editError.value = ''
+  if (!editingId.value || !editQuestion.value.trim() || editOptions.value.some((o) => !o.trim())) {
+    editError.value = 'Fill in the question and all options.'
+    return
+  }
+  const parsedTime = parseTimestampToSeconds(editTimestamp.value)
+  if (parsedTime.error) {
+    editError.value = parsedTime.error
+    return
+  }
+
+  const original = questions.value.find((q) => q.id === editingId.value)
+  const originalTime = hasTimestamp(original as QuizQuestion) ? (original!.video_timestamp_seconds ?? null) : null
+  const payload: Record<string, unknown> = {
+    question: editQuestion.value.trim(),
+    options: editOptions.value.map((o) => o.trim()),
+    correct_index: editCorrect.value,
+  }
+  if (parsedTime.seconds !== originalTime) {
+    payload.video_timestamp_seconds = parsedTime.seconds
+  }
+
   savingEdit.value = true
-  await supabase
+  const { error } = await supabase
     .from('quiz_questions')
-    .update({
-      question: editQuestion.value.trim(),
-      options: editOptions.value.map((o) => o.trim()),
-      correct_index: editCorrect.value,
-    })
+    .update(payload)
     .eq('id', editingId.value)
   savingEdit.value = false
+  if (error) {
+    editError.value = isMissingTimestampColumnError(error)
+      ? MISSING_TIMESTAMP_COLUMN_MSG
+      : error.message || 'Could not save question.'
+    return
+  }
   editingId.value = null
+  editTimestamp.value = ''
   await load()
 }
 
@@ -558,6 +689,7 @@ async function saveSchedule() {
       </div>
       <div v-else-if="hasUploadedVideo && (activePreviewTab === 'uploaded_video' || (!hasYoutube && !hasDocument))" class="video-box">
         <video
+          ref="adminVideoEl"
           :src="module_.video_url!"
           controls
           playsinline
@@ -573,6 +705,23 @@ async function saveSchedule() {
         />
       </div>
       <div v-else class="video-box video-placeholder">▶ No learning material attached yet</div>
+
+      <div v-if="timedQuestionsCount > 0 && (hasYoutube || hasUploadedVideo)" class="checkpoint-strip">
+        <span class="checkpoint-strip-label">In-video questions ({{ timedQuestionsCount }})</span>
+        <div class="checkpoint-strip-items">
+          <button
+            v-for="q in timedQuestions"
+            :key="q.id"
+            type="button"
+            class="checkpoint-chip"
+            :title="q.question"
+            :disabled="!hasUploadedVideo"
+            @click="jumpPreviewTo(q.video_timestamp_seconds)"
+          >
+            {{ formatTimestampSeconds(q.video_timestamp_seconds) }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <div class="media-upload-grid">
@@ -799,9 +948,41 @@ async function saveSchedule() {
         </label>
         <input v-model="newOptions[i]" type="text" />
       </div>
+      <div class="field">
+        <label>Ask during video at (optional)</label>
+        <div class="timestamp-input-row">
+          <input
+            v-model="newTimestamp"
+            type="text"
+            class="timestamp-input"
+            placeholder="e.g. 1:30"
+          />
+          <button
+            v-if="canCapturePreviewTime"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            @click="captureCurrentPreviewTime('new')"
+          >
+            Use current video time
+          </button>
+          <button
+            v-if="newTimestamp"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            @click="newTimestamp = ''"
+          >
+            Clear
+          </button>
+        </div>
+        <p class="hint" style="margin-top: 4px">
+          Format: MM:SS (like 1:30), HH:MM:SS, or seconds. Leave blank to keep this question in the quiz bank only.
+        </p>
+        <p v-if="newTimestampWarning" class="hint" style="color: var(--brass); margin-top: 4px">{{ newTimestampWarning }}</p>
+      </div>
       <button class="btn btn-primary btn-sm" :disabled="savingQuestion" @click="addQuestion">
         {{ savingQuestion ? 'Adding…' : 'Add question' }}
       </button>
+      <p v-if="questionError" class="hint" style="color: var(--danger); margin-top: 8px">{{ questionError }}</p>
     </div>
 
     <div class="card" style="padding: 18px; margin-bottom: 20px">
@@ -825,8 +1006,26 @@ async function saveSchedule() {
     </div>
 
     <div class="card">
-      <div class="panel-title"><h3>Question bank ({{ questions.length }})</h3></div>
-      <div v-for="(q, i) in questions" :key="q.id" class="row-item" style="cursor: default; align-items: flex-start">
+      <div class="panel-title qbank-header">
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+          <h3>Question bank (<span class="num-font">{{ questions.length }}</span>)</h3>
+          <span v-if="timedQuestionsCount > 0" class="checkpoint-summary">
+            <span class="num-font">{{ timedQuestionsCount }}</span> in-video checkpoint{{ timedQuestionsCount === 1 ? '' : 's' }}
+          </span>
+        </div>
+        <div v-if="questions.length > 0" class="filter-row">
+          <button type="button" class="chip-btn" :class="{ on: questionFilter === 'all' }" @click="questionFilter = 'all'">
+            All (<span class="num-font">{{ questions.length }}</span>)
+          </button>
+          <button type="button" class="chip-btn" :class="{ on: questionFilter === 'timed' }" @click="questionFilter = 'timed'">
+            In-video (<span class="num-font">{{ timedQuestionsCount }}</span>)
+          </button>
+          <button type="button" class="chip-btn" :class="{ on: questionFilter === 'bank' }" @click="questionFilter = 'bank'">
+            Bank only (<span class="num-font">{{ bankOnlyCount }}</span>)
+          </button>
+        </div>
+      </div>
+      <div v-for="(q, i) in filteredQuestions" :key="q.id" class="row-item" style="cursor: default; align-items: flex-start">
         <div class="row-num">{{ i + 1 }}</div>
 
         <div v-if="editingId === q.id" class="row-info">
@@ -835,7 +1034,38 @@ async function saveSchedule() {
             <input type="radio" :checked="editCorrect === oi" @change="editCorrect = oi" />
             <input v-model="editOptions[oi]" type="text" style="flex: 1" />
           </div>
-          <div style="display: flex; gap: 8px; margin-top: 6px">
+          <div class="edit-timestamp-box">
+            <label style="font-size: 12px; color: var(--ink-soft); display: block; margin-bottom: 4px">
+              Ask during video at (optional — MM:SS, HH:MM:SS, or seconds)
+            </label>
+            <div class="timestamp-input-row">
+              <input
+                v-model="editTimestamp"
+                type="text"
+                class="timestamp-input"
+                placeholder="e.g. 1:30"
+              />
+              <button
+                v-if="canCapturePreviewTime"
+                type="button"
+                class="btn btn-ghost btn-sm"
+                @click="captureCurrentPreviewTime('edit')"
+              >
+                Use current video time
+              </button>
+              <button
+                v-if="editTimestamp"
+                type="button"
+                class="btn btn-ghost btn-sm"
+                @click="editTimestamp = ''"
+              >
+                Clear time
+              </button>
+            </div>
+            <p v-if="editTimestampWarning" class="hint" style="color: var(--brass); margin-top: 4px">{{ editTimestampWarning }}</p>
+            <p v-if="editError" class="hint" style="color: var(--danger); margin-top: 4px">{{ editError }}</p>
+          </div>
+          <div style="display: flex; gap: 8px; margin-top: 8px">
             <button class="btn btn-primary btn-sm" :disabled="savingEdit" @click="saveEdit">
               {{ savingEdit ? 'Saving…' : 'Save' }}
             </button>
@@ -845,7 +1075,18 @@ async function saveSchedule() {
 
         <template v-else>
           <div class="row-info">
-            <div class="t">{{ q.question }}</div>
+            <div class="q-title-row">
+              <div class="t">{{ q.question }}</div>
+              <button
+                v-if="hasTimestamp(q)"
+                type="button"
+                class="checkpoint-badge"
+                :title="hasUploadedVideo ? `Jump preview to ${formatTimestampSeconds(q.video_timestamp_seconds)}` : `Pauses video at ${formatTimestampSeconds(q.video_timestamp_seconds)}`"
+                @click="hasUploadedVideo ? jumpPreviewTo(q.video_timestamp_seconds) : startEdit(q)"
+              >
+                ⏱ {{ formatTimestampSeconds(q.video_timestamp_seconds) }}
+              </button>
+            </div>
             <div class="m">
               <span v-for="(opt, oi) in q.options" :key="oi" :style="{ fontWeight: oi === q.correct_index ? 700 : 400 }">
                 {{ ['A', 'B', 'C', 'D'][oi] }}) {{ opt }}{{ oi < q.options.length - 1 ? ' · ' : '' }}
@@ -860,6 +1101,9 @@ async function saveSchedule() {
       </div>
       <p v-if="!questions.length" style="padding: 24px; text-align: center; color: var(--ink-soft)">
         No questions yet — add some above.
+      </p>
+      <p v-else-if="!filteredQuestions.length" style="padding: 24px; text-align: center; color: var(--ink-soft)">
+        No questions match this filter yet.
       </p>
     </div>
   </div>
@@ -900,6 +1144,112 @@ async function saveSchedule() {
   border-radius: 10px;
   overflow: hidden;
   background: linear-gradient(150deg, #1a1d2b, #0d0f18);
+}
+.num-font {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+}
+.checkpoint-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.checkpoint-strip-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.checkpoint-strip-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.checkpoint-chip {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  background: rgba(212, 175, 55, 0.14);
+  color: var(--brass);
+  cursor: pointer;
+}
+.checkpoint-chip:disabled {
+  cursor: default;
+  opacity: 0.9;
+}
+.timestamp-input-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.timestamp-input {
+  width: 140px;
+  max-width: 100%;
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+}
+.qbank-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.checkpoint-summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brass);
+  background: rgba(212, 175, 55, 0.12);
+  border: 1px solid rgba(212, 175, 55, 0.35);
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+.q-title-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.checkpoint-badge {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  background: rgba(212, 175, 55, 0.14);
+  color: var(--brass);
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+.checkpoint-badge:hover {
+  background: rgba(212, 175, 55, 0.24);
+}
+.edit-timestamp-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+input[type='radio'],
+input[type='checkbox'] {
+  width: auto;
+  flex: none;
+  margin: 0;
 }
 @media (max-width: 760px) {
   .document-box {

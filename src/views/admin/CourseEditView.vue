@@ -369,7 +369,7 @@ async function removeEnrolment(e: CourseEnrolment) {
                   {{ e.status.replace('_', ' ') }}
                 </span>
               </td>
-              <td style="font-variant-numeric: tabular-nums">{{ e.progress_pct }}%</td>
+              <td style="font-family: var(--font-numeric); font-variant-numeric: tabular-nums">{{ e.progress_pct }}%</td>
               <td>
                 <div class="row" style="gap: 6px">
                   <input v-model="editingDeadlines[e.id]" type="date" style="width: 145px" />

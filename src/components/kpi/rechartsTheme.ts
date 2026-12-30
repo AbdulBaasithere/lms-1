@@ -20,7 +20,7 @@ export function h(
 export const AXIS_TICK_STYLE = {
   fill: 'var(--ink-soft)',
   fontSize: 11,
-  fontFamily: "'IBM Plex Mono', 'Plus Jakarta Sans', sans-serif",
+  fontFamily: "'Montserrat', 'Plus Jakarta Sans', sans-serif",
 }
 
 export const GRID_PROPS = {
@@ -49,6 +49,7 @@ export const TOOLTIP_LABEL_STYLE: React.CSSProperties = {
 export const TOOLTIP_ITEM_STYLE: React.CSSProperties = {
   color: 'var(--ink-soft)',
   padding: '2px 0',
+  fontFamily: "'Montserrat', 'Plus Jakarta Sans', sans-serif",
   fontVariantNumeric: 'tabular-nums',
 }
 

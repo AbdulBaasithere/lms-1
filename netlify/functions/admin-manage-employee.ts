@@ -11,11 +11,12 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import {
   createAndSendInviteViaResend,
+  generateInviteLinkForEmployee,
   getResendInviteConfig,
   resolvePublicAppOrigin,
   resolvePublicRedirectUrl,
 } from './_shared/resend-invite.js'
-import { inspectInviteServerConfig } from '../../src/lib/resendBatch.js'
+import { inspectInviteServerConfig, normalizeInviteCustomMessage } from '../../src/lib/resendBatch.js'
 
 type Action = 'create' | 'update' | 'deactivate' | 'reactivate' | 'delete' | 'get'
 const ROLES = ['employee', 'hr', 'manager', 'admin']
@@ -28,6 +29,8 @@ interface Body {
   full_name?: string
   department?: string
   role?: string
+  send_email?: boolean
+  custom_message?: string
 }
 
 function json(body: unknown, status = 200) {
@@ -79,16 +82,48 @@ export default async (req: Request) => {
   const { action, id } = body
 
   if (action === 'create') {
-    const resendConfig = getResendInviteConfig()
-    if ('error' in resendConfig) return json({ error: resendConfig.error }, 500)
-
     const email = body.email?.trim().toLowerCase()
     const fullName = body.full_name?.trim()
     const role = body.role ?? 'employee'
     const department = body.department?.trim() || 'General'
+    const sendEmail = body.send_email !== false
+    const customMessage = normalizeInviteCustomMessage(body.custom_message)
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json({ error: 'Enter a valid email address.' }, 400)
     if (!fullName) return json({ error: 'Enter the employee’s name.' }, 400)
     if (!ROLES.includes(role)) return json({ error: 'Invalid role.' }, 400)
+
+    const appOrigin = resolvePublicAppOrigin(req)
+    const redirectTo = resolvePublicRedirectUrl(req)
+
+    if (!sendEmail) {
+      const linkRes = await generateInviteLinkForEmployee({
+        admin: db,
+        email,
+        fullName,
+        department,
+        role,
+        appOrigin,
+        redirectTo,
+      })
+      if (!linkRes.ok) return json({ error: linkRes.error }, 400)
+      const { error: profileErr } = await db
+        .from('profiles')
+        .upsert({ id: linkRes.userId, role, full_name: fullName, department }, { onConflict: 'id' })
+      if (profileErr) {
+        console.warn(`[invite:profile] profile upsert failed user=${linkRes.userId}: ${profileErr.message}`)
+      }
+      return json({
+        ok: true,
+        id: linkRes.userId,
+        provider: 'manual',
+        email_sent: false,
+        invite_link: linkRes.actionLink,
+        expires_note: linkRes.expiresNote,
+      })
+    }
+
+    const resendConfig = getResendInviteConfig()
+    if ('error' in resendConfig) return json({ error: resendConfig.error }, 500)
 
     const outcome = await createAndSendInviteViaResend({
       admin: db,
@@ -97,11 +132,20 @@ export default async (req: Request) => {
       fullName,
       department,
       role,
-      appOrigin: resolvePublicAppOrigin(req),
-      redirectTo: resolvePublicRedirectUrl(req),
+      appOrigin,
+      redirectTo,
+      customMessage: customMessage || undefined,
     })
     if (!outcome.ok) return json({ error: outcome.error }, 400)
-    return json({ ok: true, id: outcome.userId, provider: 'resend', messageId: outcome.messageId })
+    return json({
+      ok: true,
+      id: outcome.userId,
+      provider: 'resend',
+      messageId: outcome.messageId,
+      email_sent: true,
+      invite_link: outcome.actionLink,
+      expires_note: outcome.expiresNote,
+    })
   }
 
   if (!id) return json({ error: 'id is required' }, 400)

@@ -14,7 +14,14 @@ import CertificateModal from '@/components/CertificateModal.vue'
 import { buildCertificateData, type CertificateData } from '@/lib/certificate'
 import { recordLearningActivity } from '@/lib/monitoring'
 import { enterElementFullscreen, exitDocumentFullscreen, getActiveFullscreenElement } from '@/lib/videoFullscreen'
-import type { Module, VideoCompletion } from '@/lib/database.types'
+import {
+  extractVideoCheckpoints,
+  findDueCheckpoint,
+  formatTimestampSeconds,
+  getCheckpointMarkerPct,
+  type VideoCheckpoint,
+} from '@/lib/videoCheckpoints'
+import type { Module, VideoCompletion, QuizQuestion } from '@/lib/database.types'
 
 // Real watch-time tracking via the YouTube IFrame Player API: the furthest point actually
 // watched (maxWatched) is tracked continuously, progress is checked against it every half
@@ -57,6 +64,11 @@ const isPlaying = ref(false)
 const isNativeFullscreen = ref(false)
 const isPseudoFullscreen = ref(false)
 const isFullscreen = computed(() => isNativeFullscreen.value || isPseudoFullscreen.value)
+const moduleQuestions = ref<QuizQuestion[]>([])
+const answeredCheckpointIds = ref<Set<number>>(new Set())
+const activeCheckpoint = ref<VideoCheckpoint | null>(null)
+const checkpointChoice = ref<number | null>(null)
+const checkpointSubmitted = ref(false)
 let pollTimer: ReturnType<typeof setInterval> | undefined
 let saveTimer: ReturnType<typeof setInterval> | undefined
 let lastProgressEventAt = 0
@@ -113,6 +125,131 @@ const duration = computed(() => {
 const watchedPct = computed(() => (duration.value > 0 ? Math.min(100, Math.round((maxWatched.value / duration.value) * 100)) : 0))
 const currentPct = computed(() => (duration.value > 0 ? Math.min(100, Math.round((currentTime.value / duration.value) * 100)) : 0))
 
+const checkpoints = computed(() => extractVideoCheckpoints(moduleQuestions.value))
+const answeredCheckpointsCount = computed(
+  () => checkpoints.value.filter((cp) => answeredCheckpointIds.value.has(cp.id)).length,
+)
+const activeCheckpointIndex = computed(() =>
+  activeCheckpoint.value ? checkpoints.value.findIndex((cp) => cp.id === activeCheckpoint.value!.id) : -1,
+)
+const activeCheckpointCorrect = computed(() =>
+  activeCheckpoint.value ? checkpointChoice.value === activeCheckpoint.value.correct_index : false,
+)
+const visibleCheckpointMarkers = computed(() => {
+  if (duration.value <= 0) return []
+  return checkpoints.value
+    .map((cp, index) => {
+      const pct = getCheckpointMarkerPct(cp.timestampSeconds, duration.value)
+      if (pct === null) return null
+      return {
+        ...cp,
+        index,
+        pct,
+        answered: answeredCheckpointIds.value.has(cp.id),
+      }
+    })
+    .filter((m): m is VideoCheckpoint & { index: number; pct: number; answered: boolean } => m !== null)
+})
+
+function checkpointStorageKey(userId: string, modId: number): string {
+  return `captain-lms:video-checkpoints:${userId}:${modId}`
+}
+
+function loadAnsweredCheckpoints(userId: string | undefined, modId: number) {
+  if (!userId || !Number.isFinite(modId)) {
+    answeredCheckpointIds.value = new Set()
+    return
+  }
+  try {
+    const raw = window.localStorage.getItem(checkpointStorageKey(userId, modId))
+    if (!raw) {
+      answeredCheckpointIds.value = new Set()
+      return
+    }
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) {
+      answeredCheckpointIds.value = new Set(parsed.filter((n): n is number => typeof n === 'number' && Number.isFinite(n)))
+    } else {
+      answeredCheckpointIds.value = new Set()
+    }
+  } catch {
+    answeredCheckpointIds.value = new Set()
+  }
+}
+
+function saveAnsweredCheckpoints() {
+  const userId = auth.profile?.id
+  const modId = module_.value?.id
+  if (!userId || !modId) return
+  try {
+    window.localStorage.setItem(
+      checkpointStorageKey(userId, modId),
+      JSON.stringify([...answeredCheckpointIds.value]),
+    )
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+function pauseVideoNow() {
+  player.value?.pauseVideo()
+  htmlVideoEl.value?.pause()
+  isPlaying.value = false
+}
+
+function resumeVideoNow() {
+  if (activeVideoKind.value === 'youtube' && player.value) {
+    player.value.playVideo()
+  } else if (activeVideoKind.value === 'uploaded_video' && htmlVideoEl.value) {
+    void htmlVideoEl.value.play()
+  }
+}
+
+function triggerCheckpoint(cp: VideoCheckpoint) {
+  pauseVideoNow()
+  activeCheckpoint.value = cp
+  checkpointChoice.value = null
+  checkpointSubmitted.value = false
+}
+
+function submitCheckpointAnswer() {
+  const cp = activeCheckpoint.value
+  if (!cp || checkpointChoice.value === null || checkpointSubmitted.value) return
+  checkpointSubmitted.value = true
+  if (!answeredCheckpointIds.value.has(cp.id)) {
+    const next = new Set(answeredCheckpointIds.value)
+    next.add(cp.id)
+    answeredCheckpointIds.value = next
+    saveAnsweredCheckpoints()
+  }
+}
+
+function continueAfterCheckpoint() {
+  const timeNow = currentTime.value
+  activeCheckpoint.value = null
+  checkpointChoice.value = null
+  checkpointSubmitted.value = false
+  const nextDue = findDueCheckpoint({
+    checkpoints: checkpoints.value,
+    currentTime: timeNow,
+    answeredIds: answeredCheckpointIds.value,
+    skipCompleted: completed.value,
+  })
+  if (nextDue) {
+    triggerCheckpoint(nextDue)
+    return
+  }
+  resumeVideoNow()
+}
+
+function rewindFromCheckpoint(seconds = 10) {
+  activeCheckpoint.value = null
+  checkpointChoice.value = null
+  checkpointSubmitted.value = false
+  rewindVideo(seconds)
+  resumeVideoNow()
+}
+
 function formatSeconds(sec: number): string {
   const s = Math.max(0, Math.floor(sec || 0))
   const m = Math.floor(s / 60)
@@ -122,7 +259,7 @@ function formatSeconds(sec: number): string {
 
 onMounted(async () => {
   const id = Number(route.params.id)
-  const [{ data: rawMod }, { data: comp }] = await Promise.all([
+  const [{ data: rawMod }, { data: comp }, { data: qs }] = await Promise.all([
     supabase.from('modules').select('*').eq('id', id).single(),
     supabase
       .from('video_completions')
@@ -130,8 +267,14 @@ onMounted(async () => {
       .eq('module_id', id)
       .eq('user_id', auth.profile?.id ?? '')
       .maybeSingle(),
+    supabase.from('quiz_questions').select('*').eq('module_id', id).order('id'),
   ])
   module_.value = await hydrateModuleUploadedVideo((rawMod as Module | null) ?? null)
+  moduleQuestions.value = ((qs ?? []) as QuizQuestion[]).map((q) => ({
+    ...q,
+    options: Array.isArray(q.options) ? q.options : [],
+  }))
+  loadAnsweredCheckpoints(auth.profile?.id, id)
   completed.value = comp?.completed ?? false
   maxWatched.value = comp?.watched_seconds ?? 0
   void loadCourseContext()
@@ -182,6 +325,7 @@ function onKeydown(e: KeyboardEvent) {
   const tag = (e.target as HTMLElement)?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
   if (e.key === 'ArrowLeft' || e.key === 'j') {
+    if (activeCheckpoint.value) return
     e.preventDefault()
     rewindVideo(10)
   } else if ((e.key === 'f' || e.key === 'F') && activeVideoKind.value) {
@@ -297,10 +441,13 @@ function onHtmlVideoMetadata() {
 }
 
 function onHtmlVideoPlay() {
-  if (activeVideoKind.value === 'uploaded_video') {
-    isPlaying.value = true
-    startTimers()
+  if (activeVideoKind.value !== 'uploaded_video') return
+  if (activeCheckpoint.value) {
+    pauseVideoNow()
+    return
   }
+  isPlaying.value = true
+  startTimers()
 }
 
 function onHtmlVideoPause() {
@@ -309,9 +456,22 @@ function onHtmlVideoPause() {
   }
 }
 
+function onHtmlVideoTimeUpdate() {
+  if (activeVideoKind.value !== 'uploaded_video') return
+  checkProgress()
+}
+
 function onHtmlVideoSeeking() {
   const el = htmlVideoEl.value
-  if (!el || completed.value) return
+  if (!el) return
+  if (activeCheckpoint.value) {
+    const allowed = Math.min(maxWatched.value, activeCheckpoint.value.timestampSeconds)
+    if (el.currentTime > allowed + SEEK_TOLERANCE_SECONDS) {
+      el.currentTime = allowed
+    }
+    return
+  }
+  if (completed.value) return
   if (el.currentTime > maxWatched.value + SEEK_TOLERANCE_SECONDS) {
     el.currentTime = maxWatched.value
   }
@@ -322,6 +482,20 @@ function onHtmlVideoEnded() {
     isPlaying.value = false
   }
   if (!completed.value && htmlDuration.value > 0) {
+    const due = findDueCheckpoint({
+      checkpoints: checkpoints.value,
+      currentTime: htmlDuration.value,
+      answeredIds: answeredCheckpointIds.value,
+      skipCompleted: completed.value,
+    })
+    if (due) {
+      if (htmlVideoEl.value) {
+        htmlVideoEl.value.currentTime = due.timestampSeconds
+      }
+      currentTime.value = due.timestampSeconds
+      triggerCheckpoint(due)
+      return
+    }
     maxWatched.value = Math.max(maxWatched.value, htmlDuration.value)
     void markComplete()
   }
@@ -339,6 +513,7 @@ async function cacheRealDuration(realSeconds: number) {
 }
 
 function togglePlayback() {
+  if (activeCheckpoint.value) return
   if (activeVideoKind.value === 'youtube' && player.value) {
     if (isPlaying.value) player.value.pauseVideo()
     else player.value.playVideo()
@@ -349,6 +524,7 @@ function togglePlayback() {
 }
 
 function restartVideo() {
+  if (activeCheckpoint.value) return
   if (activeVideoKind.value === 'youtube' && player.value) {
     // Rewinding is always allowed — only skipping ahead is blocked — so this just jumps back to 0
     // and resumes play; it doesn't touch maxWatched or the completion state already earned.
@@ -363,6 +539,7 @@ function restartVideo() {
 }
 
 function rewindVideo(seconds = 10) {
+  if (activeCheckpoint.value) return
   if (activeVideoKind.value === 'youtube' && player.value) {
     const current = player.value.getCurrentTime()
     const target = Math.max(0, current - seconds)
@@ -376,12 +553,16 @@ function rewindVideo(seconds = 10) {
 }
 
 function seekBackTo(event: MouseEvent) {
-  if (duration.value <= 0) return
+  if (activeCheckpoint.value || duration.value <= 0) return
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const clickFraction = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
   const targetTime = clickFraction * duration.value
   // Rewind capability: Allow jumping backward freely to any point up to maxWatched (or anywhere once completed)
-  const ceiling = completed.value ? duration.value : maxWatched.value
+  let ceiling = completed.value ? duration.value : maxWatched.value
+  if (!completed.value) {
+    const firstUnanswered = checkpoints.value.find((cp) => !answeredCheckpointIds.value.has(cp.id))
+    if (firstUnanswered) ceiling = Math.min(ceiling, firstUnanswered.timestampSeconds)
+  }
   const allowed = Math.min(targetTime, ceiling)
   if (activeVideoKind.value === 'youtube' && player.value) {
     player.value.seekTo(allowed, true)
@@ -413,6 +594,10 @@ function checkProgress() {
   if (activeVideoKind.value === 'youtube' && player.value) {
     const current = player.value.getCurrentTime()
     currentTime.value = current
+    if (activeCheckpoint.value) {
+      if (isPlaying.value) pauseVideoNow()
+      return
+    }
     if (completed.value) return
 
     if (current > maxWatched.value + SEEK_TOLERANCE_SECONDS) {
@@ -420,6 +605,22 @@ function checkProgress() {
       player.value.seekTo(maxWatched.value, true)
       return
     }
+
+    const due = findDueCheckpoint({
+      checkpoints: checkpoints.value,
+      currentTime: current,
+      answeredIds: answeredCheckpointIds.value,
+      skipCompleted: completed.value,
+    })
+    if (due) {
+      if (current > due.timestampSeconds + 1.5) {
+        player.value.seekTo(due.timestampSeconds, true)
+        currentTime.value = due.timestampSeconds
+      }
+      triggerCheckpoint(due)
+      return
+    }
+
     if (current > maxWatched.value) maxWatched.value = current
 
     if (ytDuration.value > 0 && maxWatched.value >= ytDuration.value * COMPLETE_THRESHOLD) {
@@ -428,12 +629,32 @@ function checkProgress() {
   } else if (activeVideoKind.value === 'uploaded_video' && htmlVideoEl.value) {
     const current = htmlVideoEl.value.currentTime
     currentTime.value = current
+    if (activeCheckpoint.value) {
+      if (!htmlVideoEl.value.paused) pauseVideoNow()
+      return
+    }
     if (completed.value) return
 
     if (current > maxWatched.value + SEEK_TOLERANCE_SECONDS) {
       htmlVideoEl.value.currentTime = maxWatched.value
       return
     }
+
+    const due = findDueCheckpoint({
+      checkpoints: checkpoints.value,
+      currentTime: current,
+      answeredIds: answeredCheckpointIds.value,
+      skipCompleted: completed.value,
+    })
+    if (due) {
+      if (current > due.timestampSeconds + 1.5) {
+        htmlVideoEl.value.currentTime = due.timestampSeconds
+        currentTime.value = due.timestampSeconds
+      }
+      triggerCheckpoint(due)
+      return
+    }
+
     if (current > maxWatched.value) maxWatched.value = current
 
     if (htmlDuration.value > 0 && maxWatched.value >= htmlDuration.value * COMPLETE_THRESHOLD) {
@@ -651,7 +872,7 @@ watch([ccOn, ccLang], applyCaptions)
               class="video-box"
             >
               <div ref="playerEl" style="width: 100%; height: 100%" />
-              <div class="video-cover" :class="{ paused: !isPlaying }" @click="togglePlayback">
+              <div class="video-cover" v-show="!activeCheckpoint" :class="{ paused: !isPlaying }" @click="togglePlayback">
                 <span v-if="!isPlaying" class="video-cover-play">▶</span>
                 <button
                   type="button"
@@ -682,10 +903,11 @@ watch([ccOn, ccLang], applyCaptions)
                 @loadedmetadata="onHtmlVideoMetadata"
                 @play="onHtmlVideoPlay"
                 @pause="onHtmlVideoPause"
+                @timeupdate="onHtmlVideoTimeUpdate"
                 @seeking="onHtmlVideoSeeking"
                 @ended="onHtmlVideoEnded"
               />
-              <div class="video-cover" :class="{ paused: !isPlaying }" @click="togglePlayback">
+              <div class="video-cover" v-show="!activeCheckpoint" :class="{ paused: !isPlaying }" @click="togglePlayback">
                 <span v-if="!isPlaying" class="video-cover-play">▶</span>
                 <button
                   type="button"
@@ -701,10 +923,10 @@ watch([ccOn, ccLang], applyCaptions)
 
             <div class="stage-controls-wrap">
               <div v-if="activeVideoKind" class="row wrap" style="margin-top: 12px; gap: 8px; align-items: center">
-                <button class="btn btn-primary btn-sm" @click="togglePlayback">{{ isPlaying ? '⏸ Pause' : '▶ Play' }}</button>
-                <button class="btn btn-ghost btn-sm" title="Rewind 10 seconds" @click="rewindVideo(10)">⏪ 10s</button>
-                <button class="btn btn-ghost btn-sm" title="Rewind 30 seconds" @click="rewindVideo(30)">⏪ 30s</button>
-                <button class="btn btn-ghost btn-sm" title="Restart video from beginning" @click="restartVideo">⟲ Start over</button>
+                <button class="btn btn-primary btn-sm" :disabled="!!activeCheckpoint" @click="togglePlayback">{{ isPlaying ? '⏸ Pause' : '▶ Play' }}</button>
+                <button class="btn btn-ghost btn-sm" :disabled="!!activeCheckpoint" title="Rewind 10 seconds" @click="rewindVideo(10)">⏪ 10s</button>
+                <button class="btn btn-ghost btn-sm" :disabled="!!activeCheckpoint" title="Rewind 30 seconds" @click="rewindVideo(30)">⏪ 30s</button>
+                <button class="btn btn-ghost btn-sm" :disabled="!!activeCheckpoint" title="Restart video from beginning" @click="restartVideo">⟲ Start over</button>
                 <button
                   v-if="activeVideoKind === 'youtube'"
                   class="btn btn-ghost btn-sm"
@@ -730,33 +952,122 @@ watch([ccOn, ccLang], applyCaptions)
 
               <div v-if="activeVideoKind" style="margin-top: 12px">
                 <div class="row" style="align-items: center; gap: 10px">
-                  <span class="sub" style="font-size: 12px; font-variant-numeric: tabular-nums; min-width: 38px; text-align: right">
+                  <span class="sub" style="font-size: 12px; font-family: var(--font-numeric); font-variant-numeric: tabular-nums; min-width: 38px; text-align: right">
                     {{ formatSeconds(currentTime) }}
                   </span>
                   <div
                     class="bar video-progress-track"
-                    title="Click anywhere to jump back in video"
-                    style="cursor: pointer; flex: 1; position: relative; height: 10px; border-radius: 99px; overflow: hidden; background: rgba(255, 255, 255, 0.08)"
+                    :title="activeCheckpoint ? 'Answer the question to continue' : 'Click anywhere to jump back in video'"
                     @click="seekBackTo"
                   >
-                    <!-- Max watched ceiling boundary -->
-                    <i
-                      style="position: absolute; left: 0; top: 0; bottom: 0; background: rgba(221, 51, 51, 0.35); pointer-events: none"
-                      :style="{ width: watchedPct + '%' }"
-                    />
-                    <!-- Current playback position -->
-                    <i
-                      style="position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); pointer-events: none"
-                      :style="{ width: currentPct + '%' }"
+                    <div class="video-progress-fills">
+                      <!-- Max watched ceiling boundary -->
+                      <i
+                        style="position: absolute; left: 0; top: 0; bottom: 0; background: rgba(221, 51, 51, 0.35); pointer-events: none"
+                        :style="{ width: watchedPct + '%' }"
+                      />
+                      <!-- Current playback position -->
+                      <i
+                        style="position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); pointer-events: none"
+                        :style="{ width: currentPct + '%' }"
+                      />
+                    </div>
+                    <span
+                      v-for="m in visibleCheckpointMarkers"
+                      :key="m.id"
+                      class="checkpoint-marker"
+                      :class="{ answered: m.answered, active: activeCheckpoint?.id === m.id }"
+                      :style="{ left: m.pct + '%' }"
+                      :title="`Question ${m.index + 1} at ${formatTimestampSeconds(m.timestampSeconds)}${m.answered ? ' (answered)' : ''}`"
                     />
                   </div>
-                  <span class="sub" style="font-size: 12px; font-variant-numeric: tabular-nums; min-width: 38px">
+                  <span class="sub" style="font-size: 12px; font-family: var(--font-numeric); font-variant-numeric: tabular-nums; min-width: 38px">
                     {{ formatSeconds(duration) }}
                   </span>
                 </div>
-                <p v-if="!completed && !isFullscreen" class="hint" style="margin-top: 4px">
-                  You can freely rewind or jump back to review. Skipping ahead is locked until watched. Completes automatically at 95%.
-                </p>
+                <div class="progress-meta-row">
+                  <p v-if="!completed && !isFullscreen" class="hint" style="margin: 0">
+                    You can freely rewind or jump back to review. Skipping ahead is locked until watched. Completes automatically at 95%.
+                  </p>
+                  <span v-if="checkpoints.length > 0" class="checkpoint-status">
+                    <span class="checkpoint-dot-legend" />
+                    <span class="num-font">{{ checkpoints.length }}</span> in-video question{{ checkpoints.length === 1 ? '' : 's' }} · <span class="num-font">{{ answeredCheckpointsCount }}</span> answered
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Mid-video interactive checkpoint overlay (inside .video-stage so it works in full screen too) -->
+            <div v-if="activeCheckpoint" class="checkpoint-overlay" role="dialog" aria-modal="true" aria-label="In-video question">
+              <div class="checkpoint-card">
+                <div class="checkpoint-card-head">
+                  <span class="checkpoint-kicker">
+                    Question {{ activeCheckpointIndex + 1 }} of {{ checkpoints.length }} · {{ formatTimestampSeconds(activeCheckpoint.timestampSeconds) }}
+                  </span>
+                  <span class="checkpoint-paused-label">Video paused</span>
+                </div>
+                <h3 class="checkpoint-question">{{ activeCheckpoint.question }}</h3>
+
+                <div class="checkpoint-options">
+                  <button
+                    v-for="(opt, oi) in activeCheckpoint.options"
+                    :key="oi"
+                    type="button"
+                    class="checkpoint-option"
+                    :class="{
+                      selected: !checkpointSubmitted && checkpointChoice === oi,
+                      correct: checkpointSubmitted && oi === activeCheckpoint.correct_index,
+                      wrong: checkpointSubmitted && checkpointChoice === oi && oi !== activeCheckpoint.correct_index,
+                    }"
+                    :disabled="checkpointSubmitted"
+                    @click="checkpointChoice = oi"
+                  >
+                    <span class="checkpoint-letter">{{ ['A', 'B', 'C', 'D'][oi] ?? oi + 1 }}</span>
+                    <span class="checkpoint-option-text">{{ opt }}</span>
+                    <span v-if="checkpointSubmitted && oi === activeCheckpoint.correct_index" class="checkpoint-mark">✓</span>
+                    <span v-else-if="checkpointSubmitted && checkpointChoice === oi && oi !== activeCheckpoint.correct_index" class="checkpoint-mark">✕</span>
+                  </button>
+                </div>
+
+                <div
+                  v-if="checkpointSubmitted"
+                  class="checkpoint-feedback"
+                  :class="activeCheckpointCorrect ? 'is-correct' : 'is-wrong'"
+                >
+                  <strong v-if="activeCheckpointCorrect">Correct!</strong>
+                  <template v-else>
+                    <strong>Not quite.</strong>
+                    The correct answer is
+                    <strong>{{ ['A', 'B', 'C', 'D'][activeCheckpoint.correct_index] }}) {{ activeCheckpoint.options[activeCheckpoint.correct_index] }}</strong>.
+                  </template>
+                </div>
+
+                <div class="checkpoint-actions">
+                  <button
+                    v-if="!checkpointSubmitted"
+                    type="button"
+                    class="btn btn-primary"
+                    :disabled="checkpointChoice === null"
+                    @click="submitCheckpointAnswer"
+                  >
+                    Submit answer
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="btn btn-primary"
+                    @click="continueAfterCheckpoint"
+                  >
+                    Continue video
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost checkpoint-rewind-btn"
+                    @click="rewindFromCheckpoint(10)"
+                  >
+                    ⏪ Rewind 10s
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -843,6 +1154,7 @@ watch([ccOn, ccLang], applyCaptions)
 
 <style scoped>
 .video-stage {
+  position: relative;
   width: 100%;
 }
 .video-stage.is-fullscreen,
@@ -1029,6 +1341,8 @@ watch([ccOn, ccLang], applyCaptions)
   border-radius: 50%;
   display: grid;
   place-items: center;
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
   font-weight: 800;
   font-size: 13px;
   background: var(--surface-sunken);
@@ -1062,5 +1376,214 @@ watch([ccOn, ccLang], applyCaptions)
 }
 .quiz-btn:hover {
   background: var(--accent-hover);
+}
+.num-font {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+}
+.video-progress-track {
+  cursor: pointer;
+  flex: 1;
+  position: relative;
+  height: 10px;
+  border-radius: 99px;
+  overflow: visible;
+  background: rgba(255, 255, 255, 0.08);
+}
+.video-progress-fills {
+  position: absolute;
+  inset: 0;
+  border-radius: 99px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.checkpoint-marker {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: #d4af37;
+  border: 2px solid #0d0f18;
+  box-shadow: 0 0 0 1px rgba(212, 175, 55, 0.5);
+  z-index: 2;
+  pointer-events: auto;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.checkpoint-marker.answered {
+  background: #10b981;
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.5);
+}
+.checkpoint-marker.active {
+  transform: translate(-50%, -50%) scale(1.3);
+  box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.45);
+}
+.progress-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+.checkpoint-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brass);
+  white-space: nowrap;
+}
+.video-stage.is-fullscreen .checkpoint-status {
+  color: #f4d36e;
+}
+.checkpoint-dot-legend {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d4af37;
+  display: inline-block;
+}
+.checkpoint-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  border-radius: 16px;
+  background: rgba(7, 9, 15, 0.96);
+  backdrop-filter: blur(8px);
+}
+.video-stage.is-fullscreen .checkpoint-overlay {
+  border-radius: 0;
+  padding: 24px;
+}
+.checkpoint-card {
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  border-radius: 16px;
+  padding: 22px 24px;
+  background: linear-gradient(160deg, #1d1519, #100d12);
+  border: 1px solid rgba(212, 175, 55, 0.42);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+  color: #f8fafc;
+}
+.checkpoint-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.checkpoint-kicker {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f4d36e;
+}
+.checkpoint-paused-label {
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+.checkpoint-question {
+  font-size: 18px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: #f8fafc;
+  margin: 0 0 16px;
+}
+.checkpoint-options {
+  display: grid;
+  gap: 8px;
+}
+.checkpoint-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  color: #f8fafc;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.checkpoint-option:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(212, 175, 55, 0.55);
+}
+.checkpoint-option.selected {
+  border-color: #d4af37;
+  background: rgba(212, 175, 55, 0.18);
+}
+.checkpoint-option.correct {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.22);
+}
+.checkpoint-option.wrong {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.22);
+}
+.checkpoint-option:disabled {
+  cursor: default;
+}
+.checkpoint-letter {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.12);
+  display: grid;
+  place-items: center;
+  font-family: var(--font-numeric);
+  font-weight: 700;
+  font-size: 12px;
+  flex: none;
+}
+.checkpoint-option-text {
+  flex: 1;
+}
+.checkpoint-mark {
+  font-weight: 800;
+  font-size: 14px;
+  flex: none;
+}
+.checkpoint-feedback {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.checkpoint-feedback.is-correct {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #a7f3d0;
+}
+.checkpoint-feedback.is-wrong {
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+}
+.checkpoint-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+.checkpoint-rewind-btn {
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.22);
 }
 </style>

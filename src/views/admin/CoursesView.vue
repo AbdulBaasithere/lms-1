@@ -276,7 +276,7 @@ async function deleteCourse(c: Course) {
               <td><span class="pill pill-outline">{{ c.category }}</span></td>
               <td><span class="pill pill-muted">{{ resolveCourseDifficulty(c.difficulty, c.title, c.description, []) }}</span></td>
               <td>{{ lessonCounts[c.id] ?? 0 }}</td>
-              <td style="font-variant-numeric: tabular-nums">{{ enrolmentCounts[c.id] ?? 0 }}</td>
+              <td style="font-family: var(--font-numeric); font-variant-numeric: tabular-nums">{{ enrolmentCounts[c.id] ?? 0 }}</td>
               <td><span :class="['pill', c.is_published ? 'pill-teal' : 'pill-muted']">{{ c.is_published ? 'Published' : 'Hidden' }}</span></td>
               <td style="white-space: nowrap">
                 <button class="btn btn-primary btn-sm" @click="openAssignModal(c)">Assign</button>

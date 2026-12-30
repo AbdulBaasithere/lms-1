@@ -27,6 +27,7 @@ import {
   isResendDomainUnverifiedError,
   isResendTestingModeError,
   isReservedRecipientDomain,
+  normalizeInviteCustomMessage,
   parseResendBatchResponse,
   resolvePublicAppOriginFromParts,
   rewriteSenderWithVerifiedDomain,
@@ -1244,8 +1245,11 @@ async function createAndSendInviteViaResend(params: {
   role: string
   appOrigin?: string
   redirectTo?: string
-}): Promise<{ ok: true; userId: string; messageId?: string } | { ok: false; error: string }> {
-  const { admin, resendConfig, email, fullName, department, role, appOrigin, redirectTo } = params
+  customMessage?: string
+}): Promise<
+  { ok: true; userId: string; messageId?: string; actionLink: string; expiresNote?: string } | { ok: false; error: string }
+> {
+  const { admin, resendConfig, email, fullName, department, role, appOrigin, redirectTo, customMessage } = params
 
   const reservedDomain = isReservedRecipientDomain(email)
   if (reservedDomain) {
@@ -1278,6 +1282,7 @@ async function createAndSendInviteViaResend(params: {
     actionLink: linkResult.actionLink,
     websiteUrl: cleanWebsite || undefined,
     expiresNote: linkResult.expiresNote,
+    customMessage,
   })
 
   let sendResult = await sendSingleResendEmail(resendConfig.apiKey, payload, resendConfig.from)
@@ -1308,7 +1313,13 @@ async function createAndSendInviteViaResend(params: {
     console.warn(`[invite:profile] profile upsert failed user=${linkResult.userId}: ${profileErr.message}`)
   }
 
-  return { ok: true, userId: linkResult.userId, messageId: sendResult.messageId }
+  return {
+    ok: true,
+    userId: linkResult.userId,
+    messageId: sendResult.messageId,
+    actionLink: linkResult.actionLink,
+    expiresNote: linkResult.expiresNote,
+  }
 }
 
 async function handleAdminInviteEmployees(req: Request, res: Response) {
@@ -1632,22 +1643,19 @@ async function handleAdminManageEmployee(req: Request, res: Response) {
     full_name?: string
     department?: string
     role?: string
+    send_email?: boolean
+    custom_message?: string
   }
 
   const { action, id } = body
 
   if (action === 'create') {
-    const resendConfig = getResendInviteConfig()
-    if ('error' in resendConfig) {
-      console.error(`[invite:single] config error: ${resendConfig.error}`)
-      res.status(500).json({ error: resendConfig.error })
-      return
-    }
-
     const email = body.email?.trim().toLowerCase()
     const fullName = body.full_name?.trim()
     const role = body.role ?? 'employee'
     const department = body.department?.trim() || 'General'
+    const sendEmail = body.send_email !== false
+    const customMessage = normalizeInviteCustomMessage(body.custom_message)
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
       res.status(400).json({ error: 'Enter a valid email address.' })
       return
@@ -1663,6 +1671,45 @@ async function handleAdminManageEmployee(req: Request, res: Response) {
 
     const appOrigin = resolvePublicAppOrigin(req)
     const redirectTo = `${appOrigin}/accept-invite`
+
+    if (!sendEmail) {
+      const linkRes = await generateInviteLinkForEmployee({
+        admin: db,
+        email,
+        fullName,
+        department,
+        role,
+        appOrigin,
+        redirectTo,
+      })
+      if (!linkRes.ok) {
+        res.status(400).json({ error: linkRes.error })
+        return
+      }
+      const { error: profileErr } = await db
+        .from('profiles')
+        .upsert({ id: linkRes.userId, role, full_name: fullName, department }, { onConflict: 'id' })
+      if (profileErr) {
+        console.warn(`[invite:profile] profile upsert failed user=${linkRes.userId}: ${profileErr.message}`)
+      }
+      res.json({
+        ok: true,
+        id: linkRes.userId,
+        provider: 'manual',
+        email_sent: false,
+        invite_link: linkRes.actionLink,
+        expires_note: linkRes.expiresNote,
+      })
+      return
+    }
+
+    const resendConfig = getResendInviteConfig()
+    if ('error' in resendConfig) {
+      console.error(`[invite:single] config error: ${resendConfig.error}`)
+      res.status(500).json({ error: resendConfig.error })
+      return
+    }
+
     const outcome = await createAndSendInviteViaResend({
       admin: db,
       resendConfig,
@@ -1672,6 +1719,7 @@ async function handleAdminManageEmployee(req: Request, res: Response) {
       role,
       appOrigin,
       redirectTo,
+      customMessage: customMessage || undefined,
     })
 
     if (!outcome.ok) {
@@ -1679,7 +1727,15 @@ async function handleAdminManageEmployee(req: Request, res: Response) {
       return
     }
 
-    res.json({ ok: true, id: outcome.userId, provider: 'resend', messageId: outcome.messageId })
+    res.json({
+      ok: true,
+      id: outcome.userId,
+      provider: 'resend',
+      messageId: outcome.messageId,
+      email_sent: true,
+      invite_link: outcome.actionLink,
+      expires_note: outcome.expiresNote,
+    })
     return
   }
 

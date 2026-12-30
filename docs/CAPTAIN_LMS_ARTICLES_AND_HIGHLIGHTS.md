@@ -1,6 +1,6 @@
 # Captain LMS — Written Articles & Feature Highlights
 
-> Ready-to-use highlighted points and concise write-ups covering **Captain LMS (v5.3+)**. Copy any section directly into presentations, leadership briefs, newsletters, proposals, onboarding decks, or internal documentation.
+> Ready-to-use highlighted points and concise write-ups covering **Captain LMS (v5.4+)**. Copy any section directly into presentations, leadership briefs, newsletters, proposals, onboarding decks, or internal documentation.
 
 ---
 
@@ -108,9 +108,9 @@
 - **Interactive KPI Analytics Dashboard** powered by Recharts: completion trends, compliance distribution, quiz performance, active learner trends, course funnels (Compare & Rates), and a when-people-learn heatmap.
 - **Compliance tracker** with department/date filters and **Remind all overdue** quick actions.
 - **Customizable dashboards per role** allowing Admins to toggle individual widgets on or off for Employees, Managers, and Admins (automatically hiding disabled pages from navigation).
-- **Bulk CSV Employee Import** powered by the Resend Batch API (chunks of 25) with live progress tracking, sample CSV download, row-by-row validation reporting, direct working portal invite links, and selective **Retry Failed Invites**.
+- **Bulk CSV Employee Import** powered by the Resend Batch API (chunks of 25) with live progress tracking, sample CSV download, row-by-row validation reporting, **30-day single-use invite links** (configurable via `INVITE_LINK_TTL_DAYS`), and selective **Retry Failed Invites**.
 - **Employee lifecycle management** including single/bulk invites, department reassignment with history safeguards, role editing, deactivation/reactivation, permanent deletion, and protection against removing the last active Admin.
-- **In-app Release Notes (`/admin/release-notes`)** tracking version history cleanly up through **v5.3**.
+- **In-app Release Notes (`/admin/release-notes`)** tracking version history cleanly up through **v5.4**.
 
 ---
 
@@ -119,8 +119,9 @@
 - **Strict Row-Level Security (RLS)** ensuring employees see only their own records, managers see only their department/direct reports, and admins control organization-wide operations.
 - **Server-side secret isolation** keeping API keys, SMTP passwords, OAuth credentials, and `SUPABASE_SERVICE_ROLE_KEY` exclusively in server/edge environments.
 - **Authorized Edge Function endpoints** verifying `x-cron-secret`, `service_role`, or authenticated Admin/Employee JWTs before executing any job.
+- **Long-lived, scanner-safe invitations** using HMAC-SHA256 signed single-use tokens (`INVITE_TOKEN_SECRET`, configurable `INVITE_LINK_TTL_DAYS`) verified server-side only on explicit form submission so email security scanners never consume links.
 - **Configurable production links** driven by `VITE_APP_URL` and `LMS_PUBLIC_URL` (defaulting to `https://lmscaptain.netlify.app/`) so invite links, password setup redirects, and email buttons always route to the live portal.
-- **Automated unit-test coverage** guarding monitoring logic, email templates/branding, bulk invites, course catalog visibility, academy downloads, fullscreen helpers, and release notes.
+- **Automated unit-test coverage** guarding monitoring logic, email templates/branding, bulk invites, signed invite tokens, course catalog visibility, academy downloads, fullscreen helpers, and release notes.
 
 ---
 
@@ -143,7 +144,8 @@
 - **Solution:** Role-scoped Captain LMS with 95% skip-proof tracking, AI quiz drafting, automated `TO`/`CC`/`BCC` monitoring emails, and custom PDF certificates.
 - **Impact:** Faster onboarding, higher compliance completion rates, accurate audit trails, and real-time leadership insight without extra admin overhead.
 
-### D. Recent Update Highlights (v5.3 Snapshot)
+### D. Recent Update Highlights (v5.4 Snapshot)
+- **30-Day Employee Invite Links:** Bulk and single invite links now stay valid for **30 days by default** (configurable via `INVITE_LINK_TTL_DAYS` or `0`/`never`) with scanner-safe, single-use server verification and an optional `INVITE_TOKEN_SECRET`.
 - **Monitoring Sender & Copy Controls:** Standardized on `uae.mis1@captainandcompany.ae` with selectable `CC`, `BCC`, or `None` modes and delivery-log BCC visibility.
 - **Branded Emails Everywhere:** Official Captain logo added to all monitoring, test, invite, and weekly digest emails.
 - **Full-Screen Module Video Player:** Dedicated corner button, control-bar toggle, and `F` keyboard shortcut with skip protection retained.
