@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { logActivity } from '@/lib/activity'
 import { loadDepartments } from '@/lib/departments'
@@ -17,8 +18,10 @@ import {
   uploadTutorialVideo,
 } from '@/lib/tutorials'
 import {
+  buildTutorialPlayerPath,
   computeTutorialAnalytics,
   detectExternalVideoKind,
+  filterAdminTutorials,
   formatTutorialDuration,
   formatTutorialStatusLabel,
   formatVideoSourceLabel,
@@ -26,6 +29,8 @@ import {
   resolveTutorialDownloadInfo,
   resolveTutorialThumbnail,
   sanitizeExternalUrl,
+  type AdminTutorialStatusFilter,
+  type AdminTutorialTab,
   type TutorialAnalyticsRow,
 } from '@/lib/tutorialHelpers'
 import type {
@@ -38,11 +43,13 @@ import type {
 } from '@/lib/database.types'
 
 const auth = useAuthStore()
+const route = useRoute()
+const router = useRouter()
 
 const loading = ref(true)
 const missingTable = ref(false)
 const loadError = ref('')
-const activeTab = ref<'tutorials' | 'categories' | 'analytics'>('tutorials')
+const activeTab = ref<AdminTutorialTab>('tutorials')
 
 const categories = ref<TutorialCategory[]>([])
 const tutorials = ref<Tutorial[]>([])
@@ -52,7 +59,7 @@ const departments = ref<Department[]>([])
 
 const search = ref('')
 const filterCategory = ref<number | 'all'>('all')
-const filterStatus = ref<'all' | 'published' | 'draft'>('all')
+const filterStatus = ref<AdminTutorialStatusFilter>('all')
 
 // Tutorial Modal State
 const modalOpen = ref(false)
@@ -94,6 +101,21 @@ const modalDownloading = ref(false)
 const downloadFeedback = ref('')
 const downloadError = ref('')
 
+function applyRouteQuery() {
+  const tabParam = route.query.tab
+  if (tabParam === 'library' || tabParam === 'categories' || tabParam === 'analytics' || tabParam === 'tutorials') {
+    activeTab.value = tabParam
+  }
+  const editParam = Number(route.query.edit)
+  if (Number.isFinite(editParam) && editParam > 0) {
+    const target = tutorials.value.find((t) => t.id === editParam)
+    if (target) {
+      openEditModal(target)
+      void router.replace({ path: '/admin/tutorials', query: {} })
+    }
+  }
+}
+
 async function load() {
   loading.value = true
   const [res, depts] = await Promise.all([loadAdminTutorials(), loadDepartments()])
@@ -105,9 +127,25 @@ async function load() {
   profiles.value = res.profiles
   departments.value = depts
   loading.value = false
+  applyRouteQuery()
 }
 
 onMounted(load)
+watch(
+  () => route.query,
+  () => {
+    if (!loading.value) applyRouteQuery()
+  },
+)
+
+function watchTutorial(id: number) {
+  void router.push(buildTutorialPlayerPath(id, 'admin'))
+}
+
+function deptScopeLabel(depts: string[]): string {
+  if (!depts?.length || depts.includes('General')) return 'All teams'
+  return depts.join(', ')
+}
 
 const categoryById = computed(() => {
   const m = new Map<number, TutorialCategory>()
@@ -125,20 +163,13 @@ const analyticsByTutorialId = computed(() => {
   return m
 })
 
-const filteredTutorials = computed(() => {
-  const q = search.value.trim().toLowerCase()
-  return tutorials.value.filter((t) => {
-    if (filterCategory.value !== 'all' && t.category_id !== filterCategory.value) return false
-    if (filterStatus.value === 'published' && !t.is_published) return false
-    if (filterStatus.value === 'draft' && t.is_published) return false
-    if (q) {
-      const catNameText = t.category_id ? categoryById.value.get(t.category_id)?.name ?? '' : ''
-      const hay = `${t.title}\n${t.description}\n${catNameText}\n${t.departments.join(' ')}`.toLowerCase()
-      if (!hay.includes(q)) return false
-    }
-    return true
-  })
-})
+const filteredTutorials = computed(() =>
+  filterAdminTutorials(tutorials.value, categories.value, {
+    search: search.value,
+    categoryId: filterCategory.value,
+    status: filterStatus.value,
+  }),
+)
 
 const tutorialCountByCategory = computed(() => {
   const m = new Map<number, number>()
@@ -499,9 +530,18 @@ async function triggerModalDownload() {
         <h2>Captain Academy — Tutorials &amp; Guides</h2>
         <p>Create, categorize, publish, and measure video walkthroughs &amp; written guides.</p>
       </div>
-      <button v-if="!missingTable" type="button" class="btn btn-primary" @click="openCreateModal">
-        + New Tutorial
-      </button>
+      <div v-if="!missingTable" class="row wrap" style="gap: 8px">
+        <button
+          type="button"
+          class="btn btn-ghost"
+          @click="activeTab = activeTab === 'library' ? 'tutorials' : 'library'"
+        >
+          {{ activeTab === 'library' ? 'Manage Tutorials' : '▶ Watch Library' }}
+        </button>
+        <button type="button" class="btn btn-primary" @click="openCreateModal">
+          + New Tutorial
+        </button>
+      </div>
     </div>
 
     <div v-if="missingTable" class="card" style="padding: 22px; max-width: 680px">
@@ -550,6 +590,14 @@ async function triggerModalDownload() {
         <button
           type="button"
           class="chip-btn"
+          :class="{ on: activeTab === 'library' }"
+          @click="activeTab = 'library'"
+        >
+          ▶ Watch Library ({{ tutorials.length }})
+        </button>
+        <button
+          type="button"
+          class="chip-btn"
           :class="{ on: activeTab === 'categories' }"
           @click="activeTab = 'categories'"
         >
@@ -571,14 +619,14 @@ async function triggerModalDownload() {
           <input
             v-model="search"
             type="search"
-            placeholder="Search tutorials by title, category, or department…"
-            style="max-width: 340px"
+            placeholder="Search tutorials by title, category, or dept…"
+            style="flex: 1; min-width: 240px; max-width: 400px"
           />
           <select v-model="filterCategory" style="max-width: 210px">
             <option value="all">All categories</option>
             <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
           </select>
-          <select v-model="filterStatus" style="max-width: 170px">
+          <select v-model="filterStatus" style="max-width: 205px">
             <option value="all">All statuses</option>
             <option value="published">Published only</option>
             <option value="draft">Drafts only</option>
@@ -623,12 +671,25 @@ async function triggerModalDownload() {
               <tr v-for="t in filteredTutorials" :key="t.id">
                 <td>
                   <div class="tut-cell">
-                    <div class="mini-thumb" :style="{ background: t.category_id ? categoryById.get(t.category_id)?.color || '#dd3333' : '#dd3333' }">
+                    <button
+                      type="button"
+                      class="mini-thumb mini-thumb-btn"
+                      :style="{ background: t.category_id ? categoryById.get(t.category_id)?.color || '#dd3333' : '#dd3333' }"
+                      :title="`Watch ${t.title}`"
+                      :aria-label="`Watch ${t.title}`"
+                      @click="watchTutorial(t.id)"
+                    >
                       <img v-if="previewThumb(t)" :src="previewThumb(t)!" :alt="t.title" />
                       <span v-else>▶</span>
-                    </div>
+                    </button>
                     <div style="min-width: 0">
-                      <div style="font-weight: 700">{{ t.title }}</div>
+                      <button
+                        type="button"
+                        class="tut-title-btn"
+                        @click="watchTutorial(t.id)"
+                      >
+                        {{ t.title }}
+                      </button>
                       <div class="sub tut-sub-desc">
                         {{ t.description || 'No description' }}
                       </div>
@@ -665,6 +726,14 @@ async function triggerModalDownload() {
                   <div class="table-actions">
                     <button
                       type="button"
+                      class="btn btn-primary btn-sm"
+                      :aria-label="`Watch tutorial ${t.title}`"
+                      @click="watchTutorial(t.id)"
+                    >
+                      ▶ Watch
+                    </button>
+                    <button
+                      type="button"
                       class="btn btn-ghost btn-sm"
                       :disabled="!resolveTutorialDownloadInfo(t).downloadable || downloadingTutorialId === t.id"
                       :aria-label="`Download video for ${t.title}`"
@@ -697,7 +766,83 @@ async function triggerModalDownload() {
         </div>
       </div>
 
-      <!-- TAB 2: CATEGORIES MANAGER -->
+      <!-- TAB 2: WATCH LIBRARY -->
+      <div v-else-if="activeTab === 'library'" class="card" style="padding: 18px">
+        <div class="admin-filters">
+          <input
+            v-model="search"
+            type="search"
+            placeholder="Search videos by title, category, or dept…"
+            style="flex: 1; min-width: 240px; max-width: 400px"
+          />
+          <select v-model="filterCategory" style="max-width: 210px">
+            <option value="all">All categories</option>
+            <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
+          </select>
+          <select v-model="filterStatus" style="max-width: 205px">
+            <option value="all">Published &amp; Drafts</option>
+            <option value="published">Published only</option>
+            <option value="draft">Drafts only</option>
+          </select>
+        </div>
+
+        <p class="sub" style="margin: 0 0 14px; font-size: 12.5px">
+          Click any tutorial to watch in full admin preview mode (does not count toward employee views or completions).
+        </p>
+
+        <div v-if="loading" class="sub" style="padding: 20px 0">Loading videos…</div>
+        <div v-else-if="filteredTutorials.length === 0" class="sub" style="padding: 20px 0">
+          No tutorials match your current filters.
+        </div>
+        <div v-else class="lib-grid">
+          <article v-for="t in filteredTutorials" :key="t.id" class="card lib-card">
+            <button
+              type="button"
+              class="lib-thumb-btn"
+              :style="{ background: t.category_id ? categoryById.get(t.category_id)?.color || '#dd3333' : '#dd3333' }"
+              :aria-label="`Watch ${t.title}`"
+              @click="watchTutorial(t.id)"
+            >
+              <img v-if="previewThumb(t)" :src="previewThumb(t)!" :alt="t.title" class="lib-thumb-img" loading="lazy" />
+              <div v-else class="lib-thumb-fallback">
+                <span class="lib-play-circle">▶</span>
+              </div>
+              <span class="lib-play-overlay" aria-hidden="true">
+                <span class="lib-play-circle">▶</span>
+              </span>
+              <span class="lib-cat-badge">
+                {{ t.category_id ? categoryById.get(t.category_id)?.name || 'Uncategorized' : 'Uncategorized' }}
+              </span>
+              <span class="lib-status-badge" :class="t.is_published ? 'pub' : 'draft'">
+                {{ t.is_published ? 'Published' : 'Draft' }}
+              </span>
+              <span class="lib-duration num-font">{{ formatTutorialDuration(t.duration_seconds) }}</span>
+            </button>
+
+            <div class="lib-body">
+              <button type="button" class="tut-title-btn lib-title-btn" @click="watchTutorial(t.id)">
+                {{ t.title }}
+              </button>
+              <p v-if="t.description" class="lib-desc">{{ t.description }}</p>
+              <div class="lib-meta">
+                <span>👥 {{ deptScopeLabel(t.departments) }}</span>
+                <span>{{ formatVideoSourceLabel(t.video_source) }}</span>
+                <span v-if="t.instructions.trim()">📝 Guide</span>
+              </div>
+              <div class="lib-actions">
+                <button type="button" class="btn btn-primary btn-sm" @click="watchTutorial(t.id)">
+                  ▶ Watch video
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm" @click="openEditModal(t)">
+                  Edit
+                </button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <!-- TAB 3: CATEGORIES MANAGER -->
       <div v-else-if="activeTab === 'categories'" class="cat-grid">
         <div class="card" style="padding: 18px">
           <h3 style="font-size: 17px; margin-bottom: 12px">
@@ -809,7 +954,15 @@ async function triggerModalDownload() {
                     <span class="tabular" style="font-size: 12px; font-weight: 700">{{ row.completionRatePct }}%</span>
                   </div>
                 </td>
-                <td style="text-align: right">
+                <td style="text-align: right; white-space: nowrap">
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    style="margin-right: 4px"
+                    @click="watchTutorial(row.tutorial.id)"
+                  >
+                    ▶ Watch
+                  </button>
                   <button type="button" class="btn btn-ghost btn-sm" @click="inspectRow = row">
                     Inspect Learners
                   </button>
@@ -1034,16 +1187,27 @@ async function triggerModalDownload() {
 
         <p v-if="formError" class="hint" style="color: var(--danger); margin-bottom: 10px">{{ formError }}</p>
 
-        <div class="row" style="justify-content: flex-end; gap: 8px">
-          <button type="button" class="btn btn-ghost" @click="modalOpen = false">Cancel</button>
+        <div class="row wrap" style="justify-content: space-between; gap: 8px">
           <button
+            v-if="editingId"
             type="button"
-            class="btn btn-primary"
-            :disabled="savingTutorial || uploadingVideo || uploadingThumb"
-            @click="submitTutorialForm"
+            class="btn btn-ghost"
+            @click="modalOpen = false; watchTutorial(editingId!)"
           >
-            {{ savingTutorial ? 'Saving…' : editingId ? 'Save Changes' : 'Create Tutorial' }}
+            ▶ Watch Video
           </button>
+          <span v-else />
+          <div class="row" style="gap: 8px">
+            <button type="button" class="btn btn-ghost" @click="modalOpen = false">Cancel</button>
+            <button
+              type="button"
+              class="btn btn-primary"
+              :disabled="savingTutorial || uploadingVideo || uploadingThumb"
+              @click="submitTutorialForm"
+            >
+              {{ savingTutorial ? 'Saving…' : editingId ? 'Save Changes' : 'Create Tutorial' }}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -1201,10 +1365,177 @@ async function triggerModalDownload() {
   font-size: 12px;
   flex: none;
 }
+.mini-thumb-btn {
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+.mini-thumb-btn:hover {
+  transform: scale(1.04);
+  opacity: 0.92;
+}
 .mini-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+.tut-title-btn {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+.tut-title-btn:hover {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+.lib-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
+}
+.lib-card {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.lib-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.12);
+}
+.lib-thumb-btn {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  overflow: hidden;
+  display: block;
+}
+.lib-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.lib-thumb-fallback {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, rgba(0, 0, 0, 0.2), rgba(0, 0, 0, 0.55));
+}
+.lib-play-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 15, 18, 0.25);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+.lib-thumb-btn:hover .lib-play-overlay {
+  opacity: 1;
+}
+.lib-play-circle {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.94);
+  color: #181316;
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+  padding-left: 3px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+.lib-cat-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #141013;
+  border-radius: 99px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.lib-status-badge {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  border-radius: 99px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.lib-status-badge.pub {
+  background: #10b981;
+  color: #ffffff;
+}
+.lib-status-badge.draft {
+  background: rgba(245, 158, 11, 0.94);
+  color: #ffffff;
+}
+.lib-duration {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  background: rgba(15, 15, 18, 0.85);
+  color: #ffffff;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.num-font {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+}
+.lib-body {
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 8px;
+}
+.lib-title-btn {
+  font-size: 15.5px;
+  line-height: 1.35;
+}
+.lib-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.lib-meta {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+.lib-actions {
+  margin-top: auto;
+  padding-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .cat-grid {

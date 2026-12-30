@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { loadTrackData, pendingMilestones } from '@/lib/quiz'
 import ThemeToggle from '@/components/ThemeToggle.vue'
@@ -8,13 +7,12 @@ import NotificationsBell from '@/components/NotificationsBell.vue'
 import VersionTag from '@/components/VersionTag.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
 import WeeklyGoal from '@/components/WeeklyGoal.vue'
+import TopSessionBar from '@/components/layout/TopSessionBar.vue'
 import OnboardingTourModal from '@/components/OnboardingTourModal.vue'
 import { useOnboardingTour } from '@/composables/useOnboardingTour'
 import { useWidgetsStore } from '@/stores/widgets'
-import { initialsOf } from '@/lib/employees'
 
 const auth = useAuthStore()
-const router = useRouter()
 const hasPendingQuiz = ref(false)
 const widgets = useWidgetsStore()
 const tour = useOnboardingTour()
@@ -34,11 +32,6 @@ watch(
   },
 )
 
-async function logout() {
-  await auth.signOut()
-  router.push('/login')
-}
-
 const allLinks = [
   { to: '/app/dashboard', label: 'Dashboard', short: 'Home', icon: '▦' },
   { to: '/app/catalog', label: 'Course catalog', short: 'Courses', icon: '▤' },
@@ -50,55 +43,34 @@ const allLinks = [
 ]
 
 const links = computed(() => allLinks.filter((l) => !('widget' in l) || widgets.isVisible(l.widget as string)))
-
-const initials = () => initialsOf(auth.profile?.full_name)
 </script>
 
 <template>
   <div class="shell active">
     <aside class="rail">
       <BrandLogo size="md" subtitle="LMS" />
-      <RouterLink v-for="l in links" :key="l.to" :to="l.to" class="navlink" style="position: relative"
-        ><span>{{ l.icon }}</span> {{ l.label }}
-        <span v-if="l.dot && hasPendingQuiz" class="navlink-dot"></span
-      ></RouterLink>
-      <NotificationsBell variant="navlink" />
-      <WeeklyGoal />
+      <nav class="rail-nav" aria-label="Employee navigation">
+        <RouterLink v-for="l in links" :key="l.to" :to="l.to" class="navlink" style="position: relative"
+          ><span>{{ l.icon }}</span> {{ l.label }}
+          <span v-if="l.dot && hasPendingQuiz" class="navlink-dot"></span
+        ></RouterLink>
+        <NotificationsBell variant="navlink" />
+        <WeeklyGoal />
+      </nav>
       <div class="rail-foot">
-        <div style="display: flex; align-items: center; gap: 6px">
-          <ThemeToggle variant="mini" />
-        </div>
-        <div class="who">
-          <div class="avatar">{{ initials() }}</div>
-          <div>
-            <div class="nm">{{ auth.profile?.full_name }}</div>
-            <div class="rl">{{ auth.profile?.department?.toUpperCase() }}</div>
-          </div>
-        </div>
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-          <button class="signout" style="width: auto" @click="logout">Sign out</button>
+        <ThemeToggle variant="mini" />
+        <div class="rail-foot-row">
           <VersionTag />
         </div>
       </div>
     </aside>
 
     <div class="main">
-      <div class="mobile-topbar">
-        <BrandLogo size="sm" subtitle="LMS" />
-        <div style="display: flex; align-items: center; gap: 4px">
-          <ThemeToggle variant="icon" />
-          <NotificationsBell variant="icon" />
-          <button
-            class="theme-cycle-btn"
-            style="color: #fca5a5"
-            title="Sign out"
-            @click="logout"
-          >
-            ⏻
-          </button>
-          <VersionTag />
-        </div>
-      </div>
+      <TopSessionBar
+        subtitle="LMS"
+        :role-label="auth.profile?.department?.toUpperCase() || 'EMPLOYEE'"
+        show-notifications
+      />
 
       <RouterView />
 

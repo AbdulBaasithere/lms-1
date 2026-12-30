@@ -41,11 +41,12 @@ function skip() {
 
 function openFullTutorial() {
   const tut = tour.matchedTutorial.value
+  const audience = tour.activeRole.value === 'admin' ? 'admin' : 'employee'
   tour.markSeenAndClose(auth.profile?.id)
-  if (tut && tour.activeRole.value === 'employee') {
-    void router.push(`/app/tutorials/${tut.id}`)
+  if (tut) {
+    void router.push(audience === 'admin' ? `/admin/tutorials/${tut.id}` : `/app/tutorials/${tut.id}`)
   } else {
-    void router.push(tour.activeRole.value === 'admin' ? '/admin/tutorials' : '/app/tutorials')
+    void router.push(audience === 'admin' ? '/admin/tutorials' : '/app/tutorials')
   }
 }
 

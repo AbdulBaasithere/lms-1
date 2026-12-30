@@ -1,18 +1,8 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
-import { useAuthStore } from '@/stores/auth'
 import ThemeToggle from '@/components/ThemeToggle.vue'
 import VersionTag from '@/components/VersionTag.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
-import { initialsOf } from '@/lib/employees'
-
-const auth = useAuthStore()
-const router = useRouter()
-
-async function logout() {
-  await auth.signOut()
-  router.push('/login')
-}
+import TopSessionBar from '@/components/layout/TopSessionBar.vue'
 
 const links = [
   { to: '/hr/overview', label: 'KPI & Analytics', short: 'Analytics', icon: '▦' },
@@ -24,34 +14,21 @@ const links = [
   <div class="shell active">
     <aside class="rail">
       <BrandLogo size="md" subtitle="LMS · HR" />
-      <RouterLink v-for="l in links" :key="l.to" :to="l.to" class="navlink">
-        <span>{{ l.icon }}</span> {{ l.label }}
-      </RouterLink>
+      <nav class="rail-nav" aria-label="HR navigation">
+        <RouterLink v-for="l in links" :key="l.to" :to="l.to" class="navlink">
+          <span>{{ l.icon }}</span> {{ l.label }}
+        </RouterLink>
+      </nav>
       <div class="rail-foot">
         <ThemeToggle variant="mini" />
-        <div class="who">
-          <div class="avatar">{{ initialsOf(auth.profile?.full_name) }}</div>
-          <div>
-            <div class="nm">{{ auth.profile?.full_name }}</div>
-            <div class="rl">HR · COMPANY-WIDE</div>
-          </div>
-        </div>
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-          <button class="signout" style="width: auto" @click="logout">Sign out</button>
+        <div class="rail-foot-row">
           <VersionTag />
         </div>
       </div>
     </aside>
 
     <div class="main">
-      <div class="mobile-topbar">
-        <BrandLogo size="sm" subtitle="LMS · HR" />
-        <div style="display: flex; align-items: center; gap: 4px">
-          <ThemeToggle variant="icon" />
-          <button class="theme-cycle-btn" style="color: #fca5a5" title="Sign out" @click="logout">⏻</button>
-          <VersionTag />
-        </div>
-      </div>
+      <TopSessionBar subtitle="LMS · HR" role-label="HR · COMPANY-WIDE" />
 
       <RouterView />
 

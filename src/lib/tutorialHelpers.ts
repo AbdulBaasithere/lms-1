@@ -438,3 +438,55 @@ export function resolveTutorialDownloadInfo(
     reason: 'YouTube videos cannot be directly downloaded as files.',
   }
 }
+
+export type TutorialAudience = 'employee' | 'admin'
+export type AdminTutorialTab = 'tutorials' | 'library' | 'categories' | 'analytics'
+export type AdminTutorialStatusFilter = 'all' | 'published' | 'draft'
+
+export function buildTutorialPlayerPath(tutorialId: number, audience: TutorialAudience): string {
+  const base = audience === 'admin' ? '/admin/tutorials' : '/app/tutorials'
+  return `${base}/${tutorialId}`
+}
+
+export function buildTutorialListPath(
+  audience: TutorialAudience,
+  options?: { tab?: AdminTutorialTab; editId?: number | null },
+): string {
+  if (audience !== 'admin') return '/app/tutorials'
+  const params = new URLSearchParams()
+  if (options?.tab && options.tab !== 'tutorials') {
+    params.set('tab', options.tab)
+  }
+  if (options?.editId && Number.isFinite(options.editId) && options.editId > 0) {
+    params.set('edit', String(Math.round(options.editId)))
+  }
+  const qs = params.toString()
+  return qs ? `/admin/tutorials?${qs}` : '/admin/tutorials'
+}
+
+export function filterAdminTutorials(
+  tutorials: Tutorial[],
+  categories: Pick<TutorialCategory, 'id' | 'name'>[],
+  filters: {
+    search: string
+    categoryId: number | 'all'
+    status: AdminTutorialStatusFilter
+  },
+): Tutorial[] {
+  const catNames = new Map<number, string>()
+  for (const c of categories) catNames.set(c.id, c.name)
+
+  const q = filters.search.trim().toLowerCase()
+  return tutorials.filter((t) => {
+    if (filters.categoryId !== 'all' && t.category_id !== filters.categoryId) return false
+    if (filters.status === 'published' && !t.is_published) return false
+    if (filters.status === 'draft' && t.is_published) return false
+    if (q) {
+      const catNameText = t.category_id ? catNames.get(t.category_id) ?? '' : ''
+      const hay = `${t.title}\n${t.description}\n${t.instructions}\n${catNameText}\n${t.departments.join(' ')}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+}
+

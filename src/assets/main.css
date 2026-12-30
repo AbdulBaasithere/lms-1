@@ -440,6 +440,18 @@ tr:last-child td {
   position: sticky;
   top: 0;
   height: 100vh;
+  overflow: hidden;
+}
+.rail-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
 @media (max-width: 760px) {
   .shell {
@@ -527,9 +539,16 @@ tr:last-child td {
   opacity: 0.78;
 }
 .rail-foot {
-  margin-top: auto;
+  flex: none;
+  margin-top: 10px;
   padding-top: 12px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.rail-foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .signout {
   width: 100%;
@@ -547,12 +566,12 @@ tr:last-child td {
 }
 
 .main {
-  padding: 26px 32px 60px;
+  padding: 10px 32px 60px;
   min-width: 0;
 }
 @media (max-width: 760px) {
   .main {
-    padding: 18px 16px 90px;
+    padding: 12px 16px 90px;
   }
 }
 

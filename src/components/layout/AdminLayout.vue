@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import ThemeToggle from '@/components/ThemeToggle.vue'
 import VersionTag from '@/components/VersionTag.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
+import TopSessionBar from '@/components/layout/TopSessionBar.vue'
 import { onMounted, watch } from 'vue'
 import { useWidgetsStore } from '@/stores/widgets'
-import { initialsOf } from '@/lib/employees'
 import OnboardingTourModal from '@/components/OnboardingTourModal.vue'
 import { useOnboardingTour } from '@/composables/useOnboardingTour'
 
@@ -23,12 +23,7 @@ watch(
     if (id) tour.maybeStartFirstLoginTour('admin', id)
   },
 )
-const router = useRouter()
-
-async function logout() {
-  await auth.signOut()
-  router.push('/login')
-}
+const route = useRoute()
 
 const links = [
   { to: '/admin/overview', label: 'Analytics', short: 'Analytics', icon: '▦' },
@@ -49,34 +44,26 @@ const links = [
   <div class="shell active">
     <aside class="rail">
       <BrandLogo size="md" subtitle="LMS · Admin" />
-      <RouterLink v-for="l in links" :key="l.to" :to="l.to" class="navlink"
-        ><span>{{ l.icon }}</span> {{ l.label }}</RouterLink
-      >
+      <nav class="rail-nav" aria-label="Admin navigation">
+        <RouterLink
+          v-for="l in links"
+          :key="l.to"
+          :to="l.to"
+          class="navlink"
+          :class="{ active: l.to === '/admin/tutorials' && route.path.startsWith('/admin/tutorials/') }"
+          ><span>{{ l.icon }}</span> {{ l.label }}</RouterLink
+        >
+      </nav>
       <div class="rail-foot">
         <ThemeToggle variant="mini" />
-        <div class="who">
-          <div class="avatar">{{ initialsOf(auth.profile?.full_name) }}</div>
-          <div>
-            <div class="nm">{{ auth.profile?.full_name }}</div>
-            <div class="rl">ADMIN</div>
-          </div>
-        </div>
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-          <button class="signout" style="width: auto" @click="logout">Sign out</button>
+        <div class="rail-foot-row">
           <VersionTag />
         </div>
       </div>
     </aside>
 
     <div class="main">
-      <div class="mobile-topbar">
-        <BrandLogo size="sm" subtitle="LMS · Admin" />
-        <div style="display: flex; align-items: center; gap: 4px">
-          <ThemeToggle variant="icon" />
-          <button class="theme-cycle-btn" style="color: #fca5a5" title="Sign out" @click="logout">⏻</button>
-          <VersionTag />
-        </div>
-      </div>
+      <TopSessionBar subtitle="LMS · Admin" role-label="ADMIN" />
 
       <RouterView />
 

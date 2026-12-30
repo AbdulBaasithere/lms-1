@@ -171,6 +171,56 @@ export async function loadSingleEmployeeTutorial(
   }
 }
 
+export async function loadSingleAdminTutorial(tutorialId: number): Promise<{
+  missingTable: boolean
+  tutorial: Tutorial | null
+  categories: TutorialCategory[]
+  relatedTutorials: Tutorial[]
+  error: string | null
+}> {
+  const [tutRes, catsRes, relatedRes] = await Promise.all([
+    supabase.from('tutorials').select('*').eq('id', tutorialId).maybeSingle(),
+    supabase
+      .from('tutorial_categories')
+      .select('*')
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true }),
+    supabase.from('tutorials').select('*').order('created_at', { ascending: false }),
+  ])
+
+  const err = tutRes.error ?? catsRes.error ?? relatedRes.error
+  if (err) {
+    return {
+      missingTable: isMissingRelationError(err.message),
+      tutorial: null,
+      categories: [],
+      relatedTutorials: [],
+      error: isMissingRelationError(err.message) ? null : err.message,
+    }
+  }
+
+  const tut = (tutRes.data as Tutorial | null) ?? null
+  if (!tut) {
+    return {
+      missingTable: false,
+      tutorial: null,
+      categories: (catsRes.data ?? []) as TutorialCategory[],
+      relatedTutorials: [],
+      error: 'Tutorial not found.',
+    }
+  }
+
+  const otherTutorials = ((relatedRes.data ?? []) as Tutorial[]).filter((item) => item.id !== tut.id)
+
+  return {
+    missingTable: false,
+    tutorial: tut,
+    categories: (catsRes.data ?? []) as TutorialCategory[],
+    relatedTutorials: otherTutorials,
+    error: null,
+  }
+}
+
 export async function loadAdminTutorials(): Promise<AdminTutorialsPayload> {
   const [catsRes, tutsRes, progRes, profsRes] = await Promise.all([
     supabase

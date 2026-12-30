@@ -138,6 +138,11 @@ const router = createRouter({
           component: () => import('@/views/admin/TutorialsView.vue'),
         },
         {
+          path: 'tutorials/:id',
+          name: 'admin-tutorial-player',
+          component: () => import('@/views/employee/TutorialPlayerView.vue'),
+        },
+        {
           path: 'audiences',
           name: 'admin-audiences',
           component: () => import('@/views/admin/AudiencesView.vue'),

@@ -3,11 +3,14 @@ import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import {
+  loadSingleAdminTutorial,
   loadSingleEmployeeTutorial,
   recordTutorialView,
   saveTutorialProgress,
 } from '@/lib/tutorials'
 import {
+  buildTutorialListPath,
+  buildTutorialPlayerPath,
   detectExternalVideoKind,
   formatTutorialDuration,
   formatTutorialStatusLabel,
@@ -15,6 +18,7 @@ import {
   resolveTutorialStatus,
   resolveTutorialThumbnail,
   sanitizeExternalUrl,
+  type TutorialAudience,
 } from '@/lib/tutorialHelpers'
 import type { Tutorial, TutorialCategory, TutorialProgress, TutorialStatus } from '@/lib/database.types'
 
@@ -37,6 +41,8 @@ let lastSyncedSecond = 0
 let lastSyncAt = 0
 
 const tutorialId = computed(() => Number(route.params.id))
+const audience = computed<TutorialAudience>(() => (route.path.startsWith('/admin/') ? 'admin' : 'employee'))
+const isAdminView = computed(() => audience.value === 'admin')
 const currentStatus = computed<TutorialStatus>(() => resolveTutorialStatus(progress.value))
 
 const categoryInfo = computed(() => {
@@ -91,10 +97,28 @@ async function loadPage() {
   lastSyncedSecond = 0
   lastSyncAt = 0
 
+  const id = tutorialId.value
+  if (!Number.isFinite(id) || id <= 0) {
+    errorMsg.value = 'Invalid tutorial link.'
+    loading.value = false
+    return
+  }
+
+  if (isAdminView.value) {
+    const res = await loadSingleAdminTutorial(id)
+    missingTable.value = res.missingTable
+    categories.value = res.categories
+    tutorial.value = res.tutorial
+    relatedTutorials.value = res.relatedTutorials
+    progress.value = null
+    errorMsg.value = res.error ?? ''
+    loading.value = false
+    return
+  }
+
   const userId = auth.profile?.id
   const dept = auth.profile?.department ?? 'General'
-  const id = tutorialId.value
-  if (!userId || !Number.isFinite(id) || id <= 0) {
+  if (!userId) {
     errorMsg.value = 'Invalid tutorial link.'
     loading.value = false
     return
@@ -167,6 +191,7 @@ async function setStatus(status: TutorialStatus) {
 }
 
 async function onHtmlTimeUpdate() {
+  if (isAdminView.value) return
   const el = htmlVideoEl.value
   const userId = auth.profile?.id
   const t = tutorial.value
@@ -207,17 +232,27 @@ async function onHtmlTimeUpdate() {
 }
 
 async function onHtmlEnded() {
+  if (isAdminView.value) return
   if (currentStatus.value !== 'completed') {
     await setStatus('completed')
   }
 }
 
 function goBack() {
-  router.push('/app/tutorials')
+  router.push(buildTutorialListPath(audience.value, isAdminView.value ? { tab: 'library' } : undefined))
 }
 
 function openRelated(id: number) {
-  router.push(`/app/tutorials/${id}`)
+  router.push(buildTutorialPlayerPath(id, audience.value))
+}
+
+function openEditInAdmin() {
+  if (!tutorial.value) return
+  router.push(buildTutorialListPath('admin', { editId: tutorial.value.id }))
+}
+
+function openManageTutorials() {
+  router.push(buildTutorialListPath('admin'))
 }
 </script>
 
@@ -226,7 +261,7 @@ function openRelated(id: number) {
     <div class="topline">
       <div>
         <button type="button" class="btn btn-ghost btn-sm" style="margin-bottom: 10px" @click="goBack">
-          ← Back to Captain Academy
+          {{ isAdminView ? '← Back to Watch Library' : '← Back to Captain Academy' }}
         </button>
         <h2 v-if="tutorial">{{ tutorial.title }}</h2>
         <h2 v-else>Captain Academy Tutorial</h2>
@@ -244,10 +279,21 @@ function openRelated(id: number) {
           <span class="pill pill-outline">
             👥 {{ tutorial.departments.includes('General') ? 'All Departments' : tutorial.departments.join(', ') }}
           </span>
+          <span v-if="isAdminView" class="pill" :class="tutorial.is_published ? 'pill-teal' : 'pill-brass'">
+            {{ tutorial.is_published ? 'Published' : 'Draft' }}
+          </span>
         </p>
       </div>
 
-      <div v-if="tutorial" class="status-controls-wrap">
+      <div v-if="tutorial && isAdminView" class="admin-player-actions">
+        <button type="button" class="btn btn-ghost btn-sm" @click="openManageTutorials">
+          Manage Tutorials
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" @click="openEditInAdmin">
+          Edit Tutorial
+        </button>
+      </div>
+      <div v-else-if="tutorial" class="status-controls-wrap">
         <span class="sub" style="font-size: 12px">Your progress:</span>
         <div class="status-btn-group" role="group" aria-label="Tutorial progress status">
           <button
@@ -331,31 +377,43 @@ function openRelated(id: number) {
           </div>
 
           <div class="video-foot">
-            <div class="progress-summary">
-              <span
-                class="pill"
-                :class="
-                  currentStatus === 'completed'
-                    ? 'pill-teal'
-                    : currentStatus === 'in_progress'
-                      ? 'pill-brass'
-                      : 'pill-muted'
-                "
-              >
-                {{ formatTutorialStatusLabel(currentStatus) }}
-              </span>
-              <span v-if="statusNotice" class="sub" style="font-size: 12px">{{ statusNotice }}</span>
-            </div>
+            <template v-if="isAdminView">
+              <div class="progress-summary">
+                <span class="pill" :class="tutorial.is_published ? 'pill-teal' : 'pill-brass'">
+                  {{ tutorial.is_published ? 'Published' : 'Draft — Admin only' }}
+                </span>
+                <span class="sub" style="font-size: 12px">
+                  Admin watch mode — does not count toward employee views or completions.
+                </span>
+              </div>
+            </template>
+            <template v-else>
+              <div class="progress-summary">
+                <span
+                  class="pill"
+                  :class="
+                    currentStatus === 'completed'
+                      ? 'pill-teal'
+                      : currentStatus === 'in_progress'
+                        ? 'pill-brass'
+                        : 'pill-muted'
+                  "
+                >
+                  {{ formatTutorialStatusLabel(currentStatus) }}
+                </span>
+                <span v-if="statusNotice" class="sub" style="font-size: 12px">{{ statusNotice }}</span>
+              </div>
 
-            <button
-              v-if="currentStatus !== 'completed'"
-              type="button"
-              class="btn btn-primary btn-sm"
-              :disabled="savingStatus"
-              @click="setStatus('completed')"
-            >
-              ✓ Mark as Completed
-            </button>
+              <button
+                v-if="currentStatus !== 'completed'"
+                type="button"
+                class="btn btn-primary btn-sm"
+                :disabled="savingStatus"
+                @click="setStatus('completed')"
+              >
+                ✓ Mark as Completed
+              </button>
+            </template>
           </div>
         </div>
 
@@ -416,7 +474,10 @@ function openRelated(id: number) {
               </div>
               <div class="related-info">
                 <div class="related-title">{{ item.title }}</div>
-                <div class="related-dur tabular">{{ formatTutorialDuration(item.duration_seconds) }}</div>
+                <div class="related-meta">
+                  <span class="related-dur tabular">{{ formatTutorialDuration(item.duration_seconds) }}</span>
+                  <span v-if="isAdminView && !item.is_published" class="related-draft">Draft</span>
+                </div>
               </div>
             </button>
           </div>
@@ -427,6 +488,12 @@ function openRelated(id: number) {
 </template>
 
 <style scoped>
+.admin-player-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .status-controls-wrap {
   display: flex;
   flex-direction: column;
@@ -639,9 +706,24 @@ function openRelated(id: number) {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.related-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+}
 .related-dur {
   font-size: 11px;
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
   color: var(--ink-soft);
-  margin-top: 3px;
+}
+.related-draft {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--brass-strong);
+  background: var(--brass-soft);
+  padding: 1px 6px;
+  border-radius: 99px;
 }
 </style>
